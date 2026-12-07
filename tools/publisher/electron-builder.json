@@ -1,0 +1,30 @@
+{
+  "appId": "com.dbshell.publisher",
+  "productName": "DBShell发布工具",
+  "directories": {
+    "output": "release/publisher"
+  },
+  "files": [
+    "tools/publisher/**/*",
+    "package.json",
+    "!node_modules/**",
+    "!**/*.map"
+  ],
+  "extraMetadata": {
+    "name": "dbshell-publisher",
+    "productName": "DBShell发布工具",
+    "main": "tools/publisher/electron-main.cjs",
+    "dependencies": {}
+  },
+  "asar": false,
+  "win": {
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "desktop/icon.ico",
+    "artifactName": "DBShell发布工具-${version}.${ext}"
+  }
+}

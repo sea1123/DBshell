@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%232f6fed'/%3E%3Cpath d='M5 4.5h4.2a2.3 2.3 0 0 1 0 4.6H6.6v2.4H5V4.5zm1.6 1.4v1.9h2.4a.95.95 0 0 0 0-1.9H6.6z' fill='%23fff'/%3E%3C/svg%3E"
+    />
+    <title>DBShell 发布更新</title>
+    <style>
+      :root {
+        --bg: #eef2f8;
+        --panel: #ffffff;
+        --panel-subtle: #f7f9fc;
+        --border: #e3e8f0;
+        --border-strong: #cdd5e3;
+        --ink: #1f2733;
+        --ink-2: #57617a;
+        --ink-3: #8b93a7;
+        --blue: #2f6fed;
+        --blue-soft: #eaf1ff;
+        --green: #1f9d61;
+        --green-soft: #e6f6ee;
+        --red: #d64545;
+        --red-soft: #fdecec;
+        --amber: #b7791f;
+        --amber-soft: #fdf5e6;
+        --mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 13px/1.55 "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+      }
+      .app { max-width: 1180px; margin: 0 auto; padding: 22px 20px 40px; }
+      header.top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 18px;
+      }
+      .title { font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
+      .title small { font-size: 12px; color: var(--ink-3); font-weight: 400; margin-left: 8px; }
+      .meta { margin-top: 6px; color: var(--ink-2); font-size: 12px; }
+      .meta code { font-family: var(--mono); background: #fff; border: 1px solid var(--border); padding: 1px 6px; border-radius: 4px; }
+      .pill {
+        display: inline-flex; align-items: center; gap: 5px;
+        font-size: 11.5px; padding: 2px 9px; border-radius: 999px;
+        border: 1px solid var(--border); background: #fff; color: var(--ink-2);
+      }
+      .pill.ok { border-color: #bfe5cf; background: var(--green-soft); color: var(--green); }
+      .pill.bad { border-color: #f2c9c9; background: var(--red-soft); color: var(--red); }
+      .pill a { color: inherit; }
+      .token-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+
+      .grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 16px; align-items: start; }
+      @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 16px;
+        box-shadow: 0 1px 2px rgba(20, 35, 70, 0.04);
+      }
+      .card + .card { margin-top: 14px; }
+      .card h2 {
+        margin: 0 0 12px;
+        font-size: 13.5px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .step-no {
+        width: 20px; height: 20px; border-radius: 50%;
+        background: var(--blue-soft); color: var(--blue);
+        font-size: 11px; font-weight: 700;
+        display: inline-flex; align-items: center; justify-content: center;
+      }
+
+      label.field { display: block; font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
+      input[type="text"], textarea {
+        width: 100%;
+        border: 1px solid var(--border-strong);
+        border-radius: 7px;
+        padding: 8px 10px;
+        font: inherit;
+        color: var(--ink);
+        background: #fff;
+        outline: none;
+      }
+      input[type="text"]:focus, textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+      textarea { min-height: 92px; resize: vertical; font-size: 13px; }
+      .row { display: flex; gap: 8px; }
+      .row > input { flex: 1; }
+
+      button {
+        font: inherit;
+        border-radius: 7px;
+        border: 1px solid var(--border-strong);
+        background: #fff;
+        color: var(--ink);
+        padding: 7px 13px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover { border-color: #b7c2d6; background: #fbfcfe; }
+      button:disabled { opacity: 0.55; cursor: not-allowed; }
+      button.primary {
+        background: var(--blue);
+        border-color: var(--blue);
+        color: #fff;
+        font-weight: 600;
+      }
+      button.primary:hover:not(:disabled) { background: #1f5cd8; }
+      button.big { width: 100%; padding: 11px; font-size: 14px; }
+      button.sm { padding: 4px 9px; font-size: 12px; }
+
+      .info-grid { display: grid; grid-template-columns: 92px 1fr; gap: 7px 12px; margin-top: 12px; font-size: 12.5px; }
+      .info-grid .k { color: var(--ink-3); }
+      .info-grid .v { color: var(--ink); word-break: break-all; }
+      .info-grid .v.mono { font-family: var(--mono); font-size: 12px; }
+      .hint { margin-top: 8px; font-size: 12px; color: var(--ink-3); }
+      .hint.warn { color: var(--amber); }
+      .hint.err { color: var(--red); }
+
+      .checks { display: flex; flex-direction: column; gap: 6px; }
+      .check { display: flex; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+      .check .mark { width: 14px; text-align: center; font-weight: 700; }
+      .check.ok .mark { color: var(--green); }
+      .check.bad .mark { color: var(--red); }
+      .check .detail { color: var(--ink-3); font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+
+      .opts { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12.5px; color: var(--ink-2); }
+      .opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+      .opts input { accent-color: var(--blue); }
+
+      pre.preview {
+        margin: 0;
+        padding: 12px;
+        background: var(--panel-subtle);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font: 11.5px/1.6 var(--mono);
+        color: var(--ink-2);
+        overflow: auto;
+        max-height: 430px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .preview-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+      .preview-actions .hint { margin: 0; word-break: break-all; }
+
+      .steps { display: flex; flex-direction: column; gap: 8px; }
+      .step-row {
+        display: flex; gap: 10px; align-items: flex-start;
+        padding: 9px 11px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: #fff;
+      }
+      .step-row .s-mark { width: 18px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+      .step-row .s-main { flex: 1; min-width: 0; }
+      .step-row .s-title { font-size: 12.5px; font-weight: 600; }
+      .step-row .s-detail { font-size: 11.5px; color: var(--ink-3); word-break: break-all; margin-top: 2px; }
+      .step-row.running { border-color: #bcd0fb; background: var(--blue-soft); }
+      .step-row.ok { border-color: #c6e8d6; }
+      .step-row.failed { border-color: #f2c9c9; background: var(--red-soft); }
+      .step-row.skipped { opacity: 0.7; }
+      .step-row.ok .s-mark { color: var(--green); }
+      .step-row.failed .s-mark { color: var(--red); }
+      .step-row.running .s-mark { color: var(--blue); }
+      .step-row .s-mark .spin {
+        width: 12px; height: 12px; border-radius: 50%;
+        border: 2px solid #c9d8fb; border-top-color: var(--blue);
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+
+      .logs {
+        margin-top: 12px;
+        background: #101623;
+        color: #c9d6ea;
+        border-radius: 8px;
+        padding: 10px 12px;
+        font: 11.5px/1.7 var(--mono);
+        max-height: 220px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .logs:empty { display: none; }
+
+      .result { margin-top: 14px; border-radius: 8px; padding: 12px 14px; font-size: 13px; }
+      .result.ok { background: var(--green-soft); border: 1px solid #bfe5cf; }
+      .result.bad { background: var(--red-soft); border: 1px solid #f2c9c9; }
+      .result.plain { background: var(--panel-subtle); border: 1px solid var(--border); }
+      .result b { font-size: 13.5px; }
+      .result .result-meta { margin-top: 6px; font-size: 12px; color: var(--ink-2); word-break: break-all; }
+      .result .checks { margin-top: 10px; }
+
+      .footer-note { margin-top: 18px; color: var(--ink-3); font-size: 11.5px; line-height: 1.8; }
+      .footer-note code { font-family: var(--mono); }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="top">
+        <div>
+          <div class="title">DBShell 发布更新<small>选包 → 写说明 → 上传 → 自动检测</small></div>
+          <div class="meta" id="repoLine">正在读取配置…</div>
+          <div class="hint err hidden" id="tokenHint"></div>
+          <div class="row hidden" id="tokenForm" style="margin-top: 8px; max-width: 620px">
+            <input
+              id="tokenInput"
+              type="password"
+              autocomplete="off"
+              placeholder="粘贴 Gitee 私人令牌（只保存在这台电脑的配置文件里）"
+            />
+            <button id="saveToken" class="sm">保存 Token</button>
+          </div>
+          <div class="hint" id="tokenSaveHint"></div>
+        </div>
+        <div class="token-side">
+          <div id="tokenPill" class="pill">Token 检查中…</div>
+          <button id="changeToken" class="sm hidden">更换 Token</button>
+        </div>
+      </header>
+
+      <div class="grid">
+        <!-- 左列：表单 -->
+        <div>
+          <section class="card">
+            <h2><span class="step-no">1</span>选择安装包</h2>
+            <label class="field" for="path">安装包路径</label>
+            <div class="row">
+              <input id="path" type="text" placeholder="例如 D:\tool\数据库\release\DBShell-0.4.3-setup.exe" />
+              <button id="browse">浏览…</button>
+            </div>
+            <div class="hint" id="inspectHint">点「浏览…」弹出系统文件选择框；也可以把安装包路径直接粘贴到上面的输入框，按回车读取。</div>
+
+            <div id="infoBox" class="hidden">
+              <div class="info-grid">
+                <div class="k">文件名</div><div class="v mono" id="fileName">—</div>
+                <div class="k">版本号</div>
+                <div class="v"><input id="version" type="text" style="max-width: 180px" placeholder="0.4.3" /></div>
+                <div class="k">文件大小</div><div class="v" id="sizeText">—</div>
+                <div class="k">sha256</div><div class="v mono" id="shaText">—</div>
+                <div class="k">线上版本</div><div class="v" id="remoteText">—</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2><span class="step-no">2</span>更新说明</h2>
+            <label class="field" for="notes">一行一条，客户端弹窗会逐条列出来</label>
+            <textarea id="notes" placeholder="例如：&#10;新增：帮助菜单「获取最新版本安装包」&#10;修复：自动回滚文件列表不刷新"></textarea>
+            <div class="opts">
+              <label><input id="mandatory" type="checkbox" /> 重要更新（弹窗标红）</label>
+              <label><input id="verifySha" type="checkbox" /> 发布后下载整包校验 sha256（慢）</label>
+              <label><input id="skipUpload" type="checkbox" /> 安装包之前传过，跳过上传</label>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2><span class="step-no">3</span>发布</h2>
+            <button id="publish" class="primary big" disabled>上传并发布</button>
+            <div class="hint" id="publishHint">需要先选好安装包，并确认上面的版本号。</div>
+          </section>
+
+          <section class="card">
+            <h2>发布进度</h2>
+            <div class="steps" id="steps"></div>
+            <div class="logs" id="logs"></div>
+            <div id="result"></div>
+          </section>
+        </div>
+
+        <!-- 右列：预览 -->
+        <div>
+          <section class="card">
+            <h2>latest.json 预览</h2>
+            <pre class="preview" id="preview">选好安装包后显示将要提交的内容</pre>
+            <div class="preview-actions">
+              <button id="saveLocal" class="sm" disabled>保存到本地 latest.json</button>
+              <span class="hint" id="saveHint"></span>
+            </div>
+          </section>
+          <div class="card">
+            <div class="hint" style="margin: 0">
+              工具只在本机运行（127.0.0.1）。Token 粘贴保存后只写在本机配置文件里（也支持环境变量
+              <code>GITEE_TOKEN</code>），不会上传，也不会回显在页面上。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-note">
+        发布顺序：上传安装包到 Release → 提交 latest.json → 自动检测「客户端能不能查到更新」。<br />
+        检测会带时间戳绕开 CDN 缓存并重试；如果一直显示旧版本，等几分钟再点一次「重新检测」。
+      </div>
+      <div class="footer-note hidden" id="shutdownRow">
+        <button id="shutdown" class="sm">关闭工具</button>
+        <span style="margin-left: 8px">关闭后本页会失效，需要重新双击启动。</span>
+      </div>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id)
+      const state = {
+        config: null,
+        info: null,
+        jobId: '',
+        pollTimer: 0,
+        lastManifest: null,
+        lastVerify: null,
+        publishing: false,
+      }
+
+      function esc(text) {
+        return String(text == null ? '' : text)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+      }
+
+      async function api(method, url, body) {
+        const response = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        })
+        const data = await response.json().catch(() => ({ ok: false, error: '返回内容不是 JSON' }))
+        if (!response.ok || data.ok === false) throw new Error(data.error || '请求失败（HTTP ' + response.status + '）')
+        return data
+      }
+
+      /* ---------- 配置 ---------- */
+      async function loadConfig() {
+        try {
+          const data = await api('GET', '/api/config')
+          state.config = data.config
+          $('repoLine').innerHTML =
+            '仓库 <code>' + esc(state.config.owner + '/' + state.config.repo) + '</code>' +
+            ' · 分支 <code>' + esc(state.config.branch) + '</code>' +
+            ' · 清单 <code>' + esc(state.config.feedPath) + '</code>'
+          const pill = $('tokenPill')
+          if (data.tokenConfigured) {
+            pill.className = 'pill ok'
+            pill.textContent = 'Token 已配置'
+            $('tokenHint').classList.add('hidden')
+            $('tokenForm').classList.add('hidden')
+            $('changeToken').classList.remove('hidden')
+          } else {
+            pill.className = 'pill bad'
+            pill.textContent = 'Token 未配置'
+            $('tokenHint').classList.remove('hidden')
+            $('tokenHint').textContent =
+              'Token 未配置：直接在这里粘贴保存，或打开 ' +
+              data.configFile +
+              ' 手动填（Gitee 设置 → 私人令牌，勾 projects 权限）。'
+            $('tokenForm').classList.remove('hidden')
+            $('changeToken').classList.add('hidden')
+          }
+          $('path').placeholder = state.config.releaseDir + '\\DBShell-<版本>-setup.exe'
+          $('shutdownRow').classList.toggle('hidden', !data.canShutdown)
+        } catch (err) {
+          $('repoLine').textContent = '读取配置失败：' + err.message
+        }
+      }
+
+      /* ---------- 选择 / 读取安装包 ---------- */
+      async function browse() {
+        $('browse').disabled = true
+        setInspectHint('正在等待文件选择框…如果没看到弹窗，看看任务栏，或直接把路径粘贴到输入框。')
+        try {
+          const data = await api('POST', '/api/pick-file', { initialDir: state.config ? state.config.releaseDir : '' })
+          if (!data.path) {
+            setInspectHint('没有选择文件。可以再点一次「浏览…」，或把安装包路径粘贴到输入框按回车。')
+            return
+          }
+          $('path').value = data.path
+          await inspect()
+        } catch (err) {
+          setInspectHint(err.message, 'err')
+        } finally {
+          $('browse').disabled = false
+        }
+      }
+
+      function setInspectHint(text, cls) {
+        const node = $('inspectHint')
+        node.textContent = text
+        node.className = 'hint' + (cls ? ' ' + cls : '')
+      }
+
+      async function inspect() {
+        const filePath = $('path').value.trim()
+        if (!filePath) return
+        setInspectHint('正在读取安装包并计算 sha256…')
+        $('infoBox').classList.add('hidden')
+        try {
+          const data = await api('POST', '/api/inspect', { path: filePath })
+          state.info = data.info
+          $('infoBox').classList.remove('hidden')
+          $('fileName').textContent = data.info.fileName
+          $('version').value = data.info.version || ''
+          $('sizeText').textContent = data.info.sizeText + '（' + data.info.size.toLocaleString() + ' 字节）'
+          $('shaText').textContent = data.info.sha256
+          if (data.info.remote) {
+            $('remoteText').textContent = '线上 ' + data.info.remote.version + '（当前清单里的版本）'
+          } else {
+            $('remoteText').textContent = '读不到当前清单' + (data.info.remoteError ? '：' + data.info.remoteError : '')
+          }
+          if (!data.info.version) {
+            setInspectHint('文件名不是 DBShell-<版本>-setup.exe，请手动填上面的版本号。', 'warn')
+          } else if (data.info.remote && data.info.version === data.info.remote.version) {
+            setInspectHint('这个版本号已经在线上清单里了 —— 确认是不是要覆盖发布。', 'warn')
+          } else {
+            setInspectHint('已读取。确认版本号和更新说明后，点下面的「上传并发布」。')
+          }
+          refreshPublishState()
+          refreshPreview()
+        } catch (err) {
+          setInspectHint(err.message, 'err')
+          refreshPublishState()
+        }
+      }
+
+      /* ---------- 预览 ---------- */
+      let previewTimer = 0
+      function refreshPreview() {
+        clearTimeout(previewTimer)
+        previewTimer = setTimeout(async () => {
+          if (!state.info) return
+          const version = $('version').value.trim()
+          try {
+            const data = await api('POST', '/api/preview', {
+              version,
+              sha256: state.info.sha256,
+              size: state.info.size,
+              fileName: state.info.fileName,
+              notes: $('notes').value,
+              mandatory: $('mandatory').checked,
+            })
+            $('preview').textContent = JSON.stringify(data.manifest, null, 2)
+            state.lastManifest = data.manifest
+            $('saveLocal').disabled = !state.lastManifest
+            $('saveHint').textContent = ''
+          } catch (err) {
+            $('preview').textContent = '预览失败：' + err.message
+            state.lastManifest = null
+            $('saveLocal').disabled = true
+          }
+        }, 200)
+      }
+
+      /* ---------- 发布状态 ---------- */
+      const JOB_STEPS = [
+        ['local', '读取安装包并计算 sha256'],
+        ['release', '查找 / 创建 Gitee Release'],
+        ['upload', '上传安装包到 Release'],
+        ['manifest', '生成并提交 latest.json'],
+        ['verify', '检测更新源是否可查询'],
+      ]
+
+      function refreshPublishState() {
+        const version = $('version').value.trim()
+        const ready = Boolean(state.info) && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)
+        $('publish').disabled = !ready || state.publishing
+        $('publishHint').textContent = ready
+          ? '将发布 v' + version + '：上传安装包 → 更新 ' + (state.config ? state.config.feedPath : 'latest.json') + ' → 自动检测'
+          : '需要先选好安装包，并确认上面的版本号。'
+      }
+
+      function markFor(status) {
+        if (status === 'ok') return '✓'
+        if (status === 'failed') return '✗'
+        if (status === 'skipped') return '－'
+        if (status === 'running') return '<span class="spin"></span>'
+        return '…'
+      }
+
+      function renderSteps(steps) {
+        const list = steps && steps.length ? steps : JOB_STEPS.map(([id, title]) => ({ id, title, status: 'pending', detail: '' }))
+        $('steps').innerHTML = list
+          .map(
+            (item) =>
+              '<div class="step-row ' + item.status + '">' +
+              '<div class="s-mark">' + markFor(item.status) + '</div>' +
+              '<div class="s-main"><div class="s-title">' + esc(item.title) + '</div>' +
+              (item.detail ? '<div class="s-detail">' + esc(item.detail) + '</div>' : '') +
+              '</div></div>',
+          )
+          .join('')
+      }
+
+      function renderLogs(logs) {
+        const node = $('logs')
+        node.textContent = (logs || []).join('\n')
+        node.scrollTop = node.scrollHeight
+      }
+
+      function renderVerify(verify) {
+        if (!verify || !Array.isArray(verify.checks)) return ''
+        return (
+          '<div class="checks">' +
+          verify.checks
+            .map(
+              (item) =>
+                '<div class="check ' + (item.ok ? 'ok' : 'bad') + '">' +
+                '<span class="mark">' + (item.ok ? '✓' : '✗') + '</span>' +
+                '<span><div>' + esc(item.name) + '</div>' +
+                (item.detail ? '<div class="detail">' + esc(item.detail) + '</div>' : '') +
+                '</span></div>',
+            )
+            .join('') +
+          '</div>'
+        )
+      }
+
+      function renderResult(job) {
+        const box = $('result')
+        if (!job || !job.status || job.status === 'running') {
+          box.innerHTML = ''
+          return
+        }
+        if (job.status === 'done' && job.result && job.result.ok) {
+          const result = job.result
+          box.innerHTML =
+            '<div class="result ok">' +
+            '<b>发布完成：v' + esc(result.version) + ' 已可被客户端查询到</b>' +
+            '<div class="result-meta">清单：<a href="' + esc(result.feedUrl) + '" target="_blank">' + esc(result.feedUrl) + '</a></div>' +
+            '<div class="result-meta">Release：<a href="' + esc(result.releaseUrl) + '" target="_blank">' + esc(result.releaseUrl) + '</a>' +
+            ' · 安装包：' + esc(result.fileName) + '</div>' +
+            renderVerify(result.verify) +
+            '</div>'
+          return
+        }
+        box.innerHTML =
+          '<div class="result bad">' +
+          '<b>发布失败</b>' +
+          '<div class="result-meta">' + esc(job.error || '未知错误') + '</div>' +
+          (job.result && job.result.verify ? renderVerify(job.result.verify) : '') +
+          '<div class="result-meta"><button class="sm" id="recheck">重新检测</button></div>' +
+          '</div>'
+        const button = $('recheck')
+        if (button) button.onclick = recheck
+      }
+
+      /* ---------- 本地保存清单 ---------- */
+      async function saveLocal() {
+        if (!state.lastManifest) return
+        const button = $('saveLocal')
+        button.disabled = true
+        $('saveHint').textContent = '正在保存…'
+        try {
+          const data = await api('POST', '/api/save-local', { manifest: state.lastManifest })
+          $('saveHint').textContent = '已保存：' + data.path
+        } catch (err) {
+          $('saveHint').textContent = '保存失败：' + err.message
+        } finally {
+          button.disabled = false
+        }
+      }
+
+      /* ---------- 保存 Token（只在本机落盘） ---------- */
+      function openTokenForm(message) {
+        $('tokenHint').className = 'hint'
+        $('tokenHint').textContent = message
+        $('tokenHint').classList.remove('hidden')
+        $('tokenForm').classList.remove('hidden')
+        $('changeToken').classList.add('hidden')
+        $('tokenSaveHint').textContent = ''
+        $('tokenInput').focus()
+      }
+
+      async function saveToken() {
+        const input = $('tokenInput')
+        const token = input.value.trim()
+        if (!token) {
+          $('tokenSaveHint').className = 'hint err'
+          $('tokenSaveHint').textContent = '先把私人令牌粘贴进去'
+          return
+        }
+        $('saveToken').disabled = true
+        try {
+          await api('POST', '/api/config/token', { token })
+          input.value = ''
+          $('tokenSaveHint').className = 'hint'
+          $('tokenSaveHint').textContent = '已保存到这台电脑的配置文件，可以直接选安装包发布了。'
+          await loadConfig()
+        } catch (err) {
+          $('tokenSaveHint').className = 'hint err'
+          $('tokenSaveHint').textContent = '保存失败：' + err.message
+        } finally {
+          $('saveToken').disabled = false
+        }
+      }
+
+      /* ---------- 关闭工具（轻量启动器版才有） ---------- */
+      async function shutdownTool() {
+        if (!confirm('确定关闭发布工具？关闭后本页会失效，需要重新双击启动。')) return
+        try {
+          await api('POST', '/api/shutdown')
+        } catch {
+          /* 服务已经退出也正常 */
+        }
+        document.body.innerHTML =
+          '<div style="padding:72px 20px;text-align:center;color:#57617a;font:14px/1.8 Microsoft YaHei UI">' +
+          '<div style="font-size:18px;font-weight:700;color:#1f2733;margin-bottom:8px">发布工具已关闭</div>' +
+          '<div>可以关掉这个标签页了。下次发布重新双击 exe 即可。</div></div>'
+      }
+
+      /* ---------- 发布 / 轮询 ---------- */
+      async function publish() {
+        const version = $('version').value.trim()
+        state.publishing = true
+        state.jobId = ''
+        refreshPublishState()
+        $('result').innerHTML = ''
+        $('logs').textContent = ''
+        renderSteps([{ id: 'start', title: '正在创建发布任务…', status: 'running', detail: '' }])
+        try {
+          const data = await api('POST', '/api/publish', {
+            path: state.info.path,
+            version,
+            notes: $('notes').value,
+            mandatory: $('mandatory').checked,
+            verifySha: $('verifySha').checked,
+            skipUpload: $('skipUpload').checked,
+          })
+          state.jobId = data.jobId
+          pollJob()
+        } catch (err) {
+          state.publishing = false
+          refreshPublishState()
+          renderSteps([{ id: 'start', title: '创建发布任务失败', status: 'failed', detail: err.message }])
+          renderResult({ status: 'error', error: err.message })
+        }
+      }
+
+      async function pollJob() {
+        if (!state.jobId) return
+        try {
+          const data = await api('GET', '/api/job/' + state.jobId)
+          const job = data.job
+          renderSteps(job.steps)
+          renderLogs(job.logs)
+          if (job.status === 'running') {
+            clearTimeout(state.pollTimer)
+            state.pollTimer = setTimeout(pollJob, 700)
+            return
+          }
+          state.publishing = false
+          refreshPublishState()
+          renderResult(job)
+        } catch (err) {
+          state.publishing = false
+          refreshPublishState()
+          renderResult({ status: 'error', error: err.message })
+        }
+      }
+
+      async function recheck() {
+        if (!state.info) return
+        const button = $('recheck')
+        if (button) button.disabled = true
+        $('result').innerHTML = '<div class="result plain">正在重新检测更新源…</div>'
+        try {
+          const data = await api('POST', '/api/recheck', {
+            version: $('version').value.trim(),
+            size: state.info.size,
+            sha256: state.info.sha256,
+            fileName: state.info.fileName,
+            verifySha: $('verifySha').checked,
+          })
+          state.lastVerify = data.verify
+          $('result').innerHTML =
+            '<div class="result ' + (data.verify.ok ? 'ok' : 'bad') + '">' +
+            '<b>' + (data.verify.ok ? '检测通过：客户端能查到这次更新' : '检测未通过') + '</b>' +
+            '<div class="result-meta">清单：' + esc(state.config ? state.config.feedUrl : '') + '</div>' +
+            renderVerify(data.verify) +
+            '</div>'
+        } catch (err) {
+          $('result').innerHTML = '<div class="result bad"><b>检测失败</b><div class="result-meta">' + esc(err.message) + '</div></div>'
+        }
+      }
+
+      /* ---------- 事件 ---------- */
+      $('browse').onclick = browse
+      $('path').onchange = inspect
+      $('path').onkeydown = (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          inspect()
+        }
+      }
+      $('version').oninput = () => {
+        refreshPublishState()
+        refreshPreview()
+      }
+      $('notes').oninput = refreshPreview
+      $('mandatory').onchange = refreshPreview
+      $('saveLocal').onclick = saveLocal
+      $('saveToken').onclick = saveToken
+      $('changeToken').onclick = () => {
+        openTokenForm('粘贴新的 Gitee 私人令牌（勾 projects 权限），保存后会覆盖现在的 Token。')
+      }
+      $('tokenInput').onkeydown = (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          saveToken()
+        }
+      }
+      $('shutdown').onclick = shutdownTool
+      $('publish').onclick = publish
+
+      renderSteps([])
+      loadConfig()
+    </script>
+  </body>
+</html>

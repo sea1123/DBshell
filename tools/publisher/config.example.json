@@ -1,0 +1,9 @@
+{
+  "_说明": "把 token 填成 Gitee 私人令牌：https://gitee.com/profile/personal_access_tokens （勾 projects 权限）。owner/repo/branch/feedPath 不填会自动从 package.json 认。",
+  "token": "",
+  "owner": "shallowdream301",
+  "repo": "dbshell",
+  "branch": "master",
+  "feedPath": "release/latest.json",
+  "apiBase": "https://gitee.com/api/v5"
+}
