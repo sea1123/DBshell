@@ -21,7 +21,7 @@
   SQLite / 达梦 DM8（达梦驱动由用户自装）；新增设置 → 数据库驱动页；
   SQL Server / Oracle / SQLite / 达梦已支持数据编辑、建表改表、单表导出、索引设计、整库导出，
   以及（SQLite 除外）诊断与用户管理（本次改动，未发版）
-- 安装包产物：`release/DBShell-0.5.0-setup.exe`（82,202,903 字节）+ `.blockmap`
+- 安装包产物：`release/DBShell-0.5.0-setup.exe`（82,203,330 字节）+ `.blockmap`
 - 版本号已同步：`package.json` / `package-lock.json` = 0.5.0；关于弹窗兜底文案 = 0.5.0
 - 更新源已接真实仓库：`https://gitee.com/shallowdream301/dbshell/raw/master/release/latest.json`
   （0.4.1 / 0.4.2 已发布；0.4.3 未发布，直接打成 0.4.4）
@@ -661,6 +661,15 @@ node scripts/verify-capability-gating.mjs / verify-sqlite-ui.mjs / verify-ui-cha
   各分类窗口尺寸一致。
 - 关于弹窗副标题去掉「· MySQL / PostgreSQL」，只保留「轻量数据库客户端」。
 - 验证：`scripts/verify-settings-layout.mjs`（比较两个分类的 offsetHeight + 关于文案）。
+
+### 修复：Oracle 新建表报 ORA-02000（0.5.0）
+
+- 现象：Oracle 新建表时预览 SQL 看起来正常，但点创建报 `ORA-02000: 缺失关键字`。
+- 原因：`commentStatements` 给每个列都生成 `COMMENT ON COLUMN ... IS NULL`，而 Oracle 的 COMMENT
+  语法只接受字符串，`IS NULL` 非法，导致整条语句解析失败。
+- 修复：只对**有注释**的列生成 COMMENT 语句（表注释本来就只在有值时生成）；
+  前端预览/复制把多条语句用 `;` 连接，方便复制出去执行。
+- 验证：`test-ddl-dialects.mjs` 27 项通过；实际生成 SQL 里不再有 `IS NULL`。
 
 ## 本会话完成的改动
 

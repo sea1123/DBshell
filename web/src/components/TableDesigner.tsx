@@ -378,7 +378,7 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
                 <button
                   className="btn sm"
                   onClick={async () => {
-                    await navigator.clipboard.writeText((preview || []).join('\n'))
+                    await navigator.clipboard.writeText((preview || []).join(';\n\n'))
                     toast.ok('SQL 已复制')
                   }}
                 >
@@ -386,7 +386,7 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
                   复制
                 </button>
               </div>
-              <pre className="ddl-block">{(preview || []).join('\n') || '（没有变化）'}</pre>
+              <pre className="ddl-block">{(preview || []).join(';\n\n') || '（没有变化）'}</pre>
             </div>
           ) : null}
         </div>

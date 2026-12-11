@@ -121,11 +121,9 @@ function commentStatements(ref, columns, tableComment, dialect) {
   if (dialect === 'postgres' || isOracleLike(dialect)) {
     if (tableComment) out.push(`COMMENT ON TABLE ${ref} IS ${quoteString(tableComment)}`)
     for (const column of columns) {
-      out.push(
-        `COMMENT ON COLUMN ${ref}.${quoteIdent(column.name, dialect)} IS ${
-          column.comment ? quoteString(column.comment) : 'NULL'
-        }`,
-      )
+      // 没有注释就不发 COMMENT 语句：Oracle 的 `COMMENT ... IS NULL` 不合法（ORA-02000）
+      if (!column.comment) continue
+      out.push(`COMMENT ON COLUMN ${ref}.${quoteIdent(column.name, dialect)} IS ${quoteString(column.comment)}`)
     }
     return out
   }
