@@ -40,7 +40,9 @@ jobs:
       - name: Build dmg + zip
         # 这个脚本 = npm run build + electron-builder --mac
         # build.mac 里配置了 dmg/zip、x64/arm64，所以一次会出 4 个文件
-        run: npm run dist:mac
+        # --publish never：CI 里 electron-builder 会检测到 GitHub 环境并尝试发布到 Release，
+        # 没有 GH_TOKEN 时会报 "GitHub Personal Access Token is not set" 而失败；这里只构建
+        run: npm run dist:mac -- --publish never
 
       - name: List artifacts
         run: ls -lh release
