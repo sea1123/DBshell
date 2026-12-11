@@ -26,6 +26,10 @@ interface Props {
   driver: string
   /** 双击索引：打开索引设计器 */
   onDesignIndex?: (indexName: string) => void
+  /** 当前驱动不支持改表结构时，只读展示（不能双击改列/索引） */
+  readOnly?: boolean
+  /** 驱动支持建表改表、但没有索引设计器时，索引行单独只读 */
+  indexReadOnly?: boolean
 }
 
 function formatBytes(value?: number) {
@@ -40,7 +44,7 @@ function formatBytes(value?: number) {
   return `${size.toFixed(size >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`
 }
 
-export function StructurePanel({ connectionId, database, schema, table, driver, onDesignIndex }: Props) {
+export function StructurePanel({ connectionId, database, schema, table, driver, onDesignIndex, readOnly = false, indexReadOnly = false }: Props) {
   const toast = useToast()
   const [detail, setDetail] = useState<TableDetail | null>(null)
   /** 正在编辑的那一列 */
@@ -182,8 +186,8 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
                 <tr
                   key={column.name}
                   className="struct-col-row"
-                  onDoubleClick={() => setEditingColumn(column)}
-                  title="双击修改这一列"
+                  onDoubleClick={readOnly ? undefined : () => setEditingColumn(column)}
+                  title={readOnly ? '当前数据库类型暂不支持修改结构' : '双击修改这一列'}
                   data-struct-column={column.name}
                 >
                   <td className="num">{index + 1}</td>
@@ -225,8 +229,8 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
                     key={index.name}
                     className="struct-col-row"
                     data-struct-index={index.name}
-                    title="双击修改这个索引"
-                    onDoubleClick={() => onDesignIndex?.(index.name)}
+                    title={readOnly || indexReadOnly ? '当前数据库类型暂不支持修改索引' : '双击修改这个索引'}
+                    onDoubleClick={readOnly || indexReadOnly ? undefined : () => onDesignIndex?.(index.name)}
                   >
                     <td className="mono strong">
                       {index.name}
@@ -266,7 +270,7 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
       ) : (
         driver === 'postgres' ? <div className="panel-empty" style={{ padding: '4px 14px' }}>PostgreSQL 暂不提供建表语句</div> : null
       )}
-      {editingColumn && detail ? (
+      {editingColumn && detail && !readOnly ? (
         <ColumnEditor
           connectionId={connectionId}
           database={database}

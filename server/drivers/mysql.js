@@ -13,8 +13,18 @@ import {
   runMysqlbinlog,
   toBinlogDatetime,
 } from '../rollback.js'
+import { BUILTIN_INSTALL, CAPABILITY, NETWORK_CAPABILITIES, networkForm } from './meta.js'
 
-export const meta = { id: 'mysql', label: 'MySQL / MariaDB', defaultPort: 3306, quote: '`' }
+export const meta = {
+  id: 'mysql',
+  label: 'MySQL',
+  defaultPort: 3306,
+  defaultUser: 'root',
+  quote: '`',
+  form: networkForm(),
+  capabilities: [...NETWORK_CAPABILITIES, CAPABILITY.BINLOG],
+  install: BUILTIN_INSTALL,
+}
 
 const SYSTEM_SCHEMAS = new Set(['information_schema', 'performance_schema', 'mysql', 'sys'])
 

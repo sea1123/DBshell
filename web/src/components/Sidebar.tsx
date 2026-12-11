@@ -67,6 +67,8 @@ interface Props {
   onImportDatabase: (conn: Connection, database: string) => void
   /** 用户管理 */
   onManageUsers: (conn: Connection) => void
+  /** 当前驱动能力：不支持的操作在菜单里禁用（缺省视为都支持，兼容旧数据） */
+  canUse?: (conn: Connection, capability: string) => boolean
 }
 
 interface LoadState<T> {
@@ -76,6 +78,29 @@ interface LoadState<T> {
 }
 
 const SYSTEM_SCHEMAS = ['information_schema', 'performance_schema', 'mysql', 'sys', 'postgres']
+
+/** 侧栏连接徽标 / 类型名（未列出的驱动退回前两位字母） */
+const DRIVER_CODES: Record<string, string> = {
+  mysql: 'MY',
+  mariadb: 'MA',
+  tidb: 'Ti',
+  postgres: 'PG',
+  mssql: 'MS',
+  oracle: 'OR',
+  sqlite: 'SQ',
+  dameng: 'DM',
+}
+
+const DRIVER_LABELS: Record<string, string> = {
+  mysql: 'MySQL',
+  mariadb: 'MariaDB',
+  tidb: 'TiDB',
+  postgres: 'PostgreSQL',
+  mssql: 'SQL Server',
+  oracle: 'Oracle',
+  sqlite: 'SQLite',
+  dameng: '达梦 DM8',
+}
 
 function compactNumber(value?: number) {
   if (value == null || !Number.isFinite(value)) return null
@@ -111,9 +136,10 @@ export function Sidebar({
   onDesignIndex, onCopyTable, onExportTable, onImportTable, onNewObject, onEditObject, onDropObject,
   onTruncateTable,
   onCreateDatabase, onDropDatabase, onExportDatabase, onImportDatabase, onManageUsers,
-  onTreeSelection,
+  onTreeSelection, canUse,
 }: Props) {
   const toast = useToast()
+  const can = (conn: Connection, capability: string) => canUse?.(conn, capability) ?? true
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [tableStates, setTableStates] = useState<Record<string, LoadState<TableInfo>>>({})
   const [columnStates, setColumnStates] = useState<Record<string, LoadState<ColumnInfo>>>({})
@@ -299,8 +325,8 @@ export function Sidebar({
       x: rect.right + 4,
       y: rect.bottom + 2,
       items: [
-        { label: '新建数据库…', icon: 'plus', onClick: () => onCreateDatabase(conn) },
-        { label: '用户管理…', icon: 'eye', onClick: () => onManageUsers(conn) },
+        { label: '新建数据库…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onCreateDatabase(conn) },
+        { label: '用户管理…', icon: 'eye', disabled: !can(conn, 'users'), onClick: () => onManageUsers(conn) },
         { label: '刷新库列表', icon: 'refresh', onClick: () => onLoadDatabases(conn.id, true) },
         { separator: true, label: '' },
         { label: '编辑连接', icon: 'edit', onClick: () => onEditConnection(conn) },
@@ -334,6 +360,7 @@ export function Sidebar({
         {
           label: kind === 'tables' ? '新建表…' : `新建${label.replace('函数', '函数/存储过程')}…`,
           icon: 'plus',
+          disabled: !can(conn, 'ddl'),
           onClick: () => {
             if (kind === 'tables') onDesignTable(conn, database)
             else onNewObject(conn, database, schema, kind)
@@ -362,6 +389,7 @@ export function Sidebar({
         {
           label: '编辑定义…',
           icon: 'edit',
+          disabled: !can(conn, 'ddl'),
           onClick: () =>
             onEditObject(conn, database, {
               type: 'routine',
@@ -384,6 +412,7 @@ export function Sidebar({
           label: `删除${routine.type === 'procedure' ? '存储过程' : '函数'}…`,
           icon: 'trash',
           danger: true,
+          disabled: !can(conn, 'ddl'),
           onClick: () =>
             onDropObject(conn, database, {
               type: 'routine',
@@ -406,6 +435,7 @@ export function Sidebar({
         {
           label: '编辑定义…',
           icon: 'edit',
+          disabled: !can(conn, 'ddl'),
           onClick: () =>
             onEditObject(conn, database, {
               type: 'trigger',
@@ -428,6 +458,7 @@ export function Sidebar({
           label: '删除触发器…',
           icon: 'trash',
           danger: true,
+          disabled: !can(conn, 'ddl'),
           onClick: () =>
             onDropObject(conn, database, {
               type: 'trigger',
@@ -461,10 +492,11 @@ export function Sidebar({
           ? {
               label: '编辑视图定义…',
               icon: 'edit',
+              disabled: !can(conn, 'ddl'),
               onClick: () =>
                 onEditObject(conn, database, { type: 'view', name: table.name, schema: table.schema }),
             }
-          : { label: '设计表', icon: 'edit', onClick: () => onDesignTable(conn, database, table) },
+          : { label: '设计表', icon: 'edit', disabled: !can(conn, 'ddl'), onClick: () => onDesignTable(conn, database, table) },
         isView
           ? {
               label: '复制视图名',
@@ -474,11 +506,12 @@ export function Sidebar({
                 toast.ok(`已复制 ${table.name}`)
               },
             }
-          : { label: '复制表…', icon: 'copy', onClick: () => onCopyTable(conn, database, table) },
+          : { label: '复制表…', icon: 'copy', disabled: !can(conn, 'ddl'), onClick: () => onCopyTable(conn, database, table) },
         { separator: true, label: '' },
         {
           label: '导出数据…',
           icon: 'download',
+          disabled: !can(conn, 'export'),
           onClick: () => onExportTable(conn, database, table, rowsEstimate),
         },
         ...(isView
@@ -487,6 +520,7 @@ export function Sidebar({
               {
                 label: '导入数据…',
                 icon: 'upload' as const,
+                disabled: !can(conn, 'edit'),
                 onClick: async () => {
                   try {
                     const result = await api.listColumns(conn.id, database, table.schema, table.name)
@@ -507,6 +541,7 @@ export function Sidebar({
                 label: '清空表…',
                 icon: 'trash' as const,
                 danger: true,
+                disabled: !can(conn, 'ddl'),
                 onClick: () =>
                   onTruncateTable(conn, database, { name: table.name, schema: table.schema, rows: table.rows }),
               },
@@ -515,6 +550,7 @@ export function Sidebar({
           label: isView ? '删除视图…' : '删除表…',
           icon: 'trash',
           danger: true,
+          disabled: !can(conn, 'ddl'),
           onClick: () =>
             onDropObject(conn, database, {
               type: isView ? 'view' : 'table',
@@ -535,10 +571,10 @@ export function Sidebar({
       y: event.clientY,
       items: [
         { label: '刷新', icon: 'refresh', onClick: () => void refreshDatabase(conn, database) },
-        { label: '新建表…', icon: 'plus', onClick: () => onDesignTable(conn, database) },
-        { label: '新建数据库…', icon: 'plus', onClick: () => onCreateDatabase(conn) },
+        { label: '新建表…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onDesignTable(conn, database) },
+        { label: '新建数据库…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onCreateDatabase(conn) },
         { separator: true, label: '' },
-        { label: '导出为 SQL 脚本…', icon: 'download', onClick: () => onExportDatabase(conn, database) },
+        { label: '导出为 SQL 脚本…', icon: 'download', disabled: !can(conn, 'export'), onClick: () => onExportDatabase(conn, database) },
         { label: '导入 SQL 脚本…', icon: 'upload', onClick: () => onImportDatabase(conn, database) },
         { separator: true, label: '' },
         {
@@ -553,6 +589,7 @@ export function Sidebar({
           label: '删除数据库…',
           icon: 'trash',
           danger: true,
+          disabled: !can(conn, 'ddl'),
           onClick: () => onDropDatabase(conn, database),
         },
       ],
@@ -667,13 +704,16 @@ export function Sidebar({
             expanded={expanded}
             toggle={toggle}
             refreshKey={refreshSignal + structureVersion}
-            onOpenIndex={(tableName, indexName) =>
-              onDesignIndex?.(
-                conn,
-                database,
-                { schema: table.schema, name: tableName, type: 'table' },
-                indexName,
-              )
+            onOpenIndex={
+              can(conn, 'index')
+                ? (tableName, indexName) =>
+                    onDesignIndex?.(
+                      conn,
+                      database,
+                      { schema: table.schema, name: tableName, type: 'table' },
+                      indexName,
+                    )
+                : undefined
             }
           />
         ) : null}
@@ -1044,13 +1084,16 @@ export function Sidebar({
                       expanded={expanded}
                       toggle={toggle}
                       refreshKey={refreshSignal + structureVersion}
-                      onOpenIndex={(tableName, indexName) =>
-                        onDesignIndex?.(
-                          conn,
-                          selectedDb.database,
-                          { schema: item.schema, name: tableName, type: 'table' },
-                          indexName,
-                        )
+                      onOpenIndex={
+                        can(conn, 'index')
+                          ? (tableName, indexName) =>
+                              onDesignIndex?.(
+                                conn,
+                                selectedDb.database,
+                                { schema: item.schema, name: tableName, type: 'table' },
+                                indexName,
+                              )
+                          : undefined
                       }
                     />
                   ) : null}
@@ -1080,7 +1123,7 @@ export function Sidebar({
           const open = expanded[connKey] ?? false
           const state = dbStates[conn.id]
           const version = state?.serverVersion || null
-          const driverLabel = conn.driver === 'postgres' ? 'PostgreSQL' : 'MySQL'
+          const driverLabel = DRIVER_LABELS[conn.driver] ?? conn.driver
           return (
             <div className="tree-section" key={conn.id}>
               <div
@@ -1092,7 +1135,7 @@ export function Sidebar({
                   setExpanded((prev) => ({ ...prev, [connKey]: true }))
                 }}
                 title={[
-                  `${conn.user}@${conn.host}:${conn.port}`,
+                  conn.file || `${conn.user}@${conn.host}:${conn.port}`,
                   `${driverLabel}${version ? ` ${version}` : ''}`,
                   state?.list ? `${state.list.length} 个数据库` : null,
                 ].filter(Boolean).join('\n')}
@@ -1106,14 +1149,16 @@ export function Sidebar({
                 >
                   <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
                 </span>
-                <span className={`conn-icon ${conn.driver}`}>{conn.driver === 'postgres' ? 'PG' : 'MY'}</span>
+                <span className={`conn-icon ${conn.driver}`}>
+                  {DRIVER_CODES[conn.driver] ?? String(conn.driver).slice(0, 2).toUpperCase()}
+                </span>
                 <div className="conn-body">
                   <span className="conn-title-row">
                     <span className="conn-name">{conn.name}</span>
                     {version ? <span className="conn-version">{shortVersion(version)}</span> : null}
                   </span>
                   <span className="conn-sub">
-                    {conn.user}@{conn.host}:{conn.port}
+                    {conn.file || `${conn.user}@${conn.host}:${conn.port}`}
                   </span>
                 </div>
                 <div className="conn-actions">

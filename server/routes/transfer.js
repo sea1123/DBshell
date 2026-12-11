@@ -4,6 +4,7 @@ import { getDriver } from '../drivers/index.js'
 import { HttpError, normalizeDbError } from '../errors.js'
 import { splitSql } from '../sql/split.js'
 import { dumpDatabase, dumpFileName } from '../dump.js'
+import { quoteIdent as quoteIdentByDialect } from '../ddl.js'
 import {
   EXPORT_FORMATS, createWriter, exportFileName, formatMeta, parseCsv, parseJson, xlsxRowLimit,
 } from '../transfer.js'
@@ -20,7 +21,33 @@ function resolveConnection(body) {
 }
 
 function quoteIdent(name, driver) {
-  return driver === 'postgres' ? `"${String(name)}"` : `\`${String(name)}\``
+  const dialect = ['mariadb', 'tidb'].includes(driver) ? 'mysql' : driver
+  return quoteIdentByDialect(name, dialect)
+}
+
+/** 按方言生成「单表导出」的 SELECT：引用符、schema 前缀与行数限制各不相同 */
+export function buildExportSelect({ driver, database, schema, table, where, limit }) {
+  const dialect = ['mariadb', 'tidb'].includes(driver) ? 'mysql' : driver
+  const quote = (name) => quoteIdentByDialect(name, dialect)
+  const schemaName = schema || (driver === 'postgres' ? 'public' : database)
+  const ref =
+    dialect === 'mysql'
+      ? `${quote(database)}.${quote(table)}`
+      : dialect === 'sqlite'
+        ? quote(table)
+        : `${quote(schemaName)}.${quote(table)}`
+  const rowLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 0
+  const conditions = where ? ` WHERE ${where}` : ''
+
+  if (dialect === 'mssql') {
+    return `SELECT ${rowLimit > 0 ? `TOP (${rowLimit}) ` : ''}* FROM ${ref}${conditions}`
+  }
+  if (dialect === 'oracle' || dialect === 'dameng') {
+    if (rowLimit <= 0) return `SELECT * FROM ${ref}${conditions}`
+    const condition = where ? `(${where}) AND ROWNUM <= ${rowLimit}` : `ROWNUM <= ${rowLimit}`
+    return `SELECT * FROM ${ref} WHERE ${condition}`
+  }
+  return `SELECT * FROM ${ref}${conditions}${rowLimit > 0 ? ` LIMIT ${rowLimit}` : ''}`
 }
 
 router.get('/export/formats', (req, res) => {
@@ -83,15 +110,7 @@ router.get('/export', async (req, res, next) => {
   if (!database) return next(new HttpError(400, '请先选择数据库'))
   if (!table) return next(new HttpError(400, '缺少表名'))
 
-  const tableRef =
-    conn.driver === 'postgres'
-      ? `${quoteIdent(schema, 'postgres')}.${quoteIdent(table, 'postgres')}`
-      : `${quoteIdent(database, 'mysql')}.${quoteIdent(table, 'mysql')}`
-
-  const sql =
-    `SELECT * FROM ${tableRef}` +
-    (where ? ` WHERE ${where}` : '') +
-    (limit > 0 ? ` LIMIT ${Math.floor(limit)}` : '')
+  const sql = buildExportSelect({ driver: conn.driver, database, schema, table, where, limit })
 
   const meta = formatMeta(format)
   let writer = null

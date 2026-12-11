@@ -1075,6 +1075,30 @@ textarea {
   background: linear-gradient(140deg, #5b8fd0, #33638f);
 }
 
+.conn-icon.mariadb {
+  background: linear-gradient(140deg, #4d7c7c, #003545);
+}
+
+.conn-icon.tidb {
+  background: linear-gradient(140deg, #e8483f, #b00d06);
+}
+
+.conn-icon.mssql {
+  background: linear-gradient(140deg, #e05a55, #a61b18);
+}
+
+.conn-icon.oracle {
+  background: linear-gradient(140deg, #f0554d, #c4100a);
+}
+
+.conn-icon.sqlite {
+  background: linear-gradient(140deg, #2f6f8f, #003b57);
+}
+
+.conn-icon.dameng {
+  background: linear-gradient(140deg, #d94a5a, #a30f22);
+}
+
 .conn-body {
   flex: 1;
   min-width: 0;
@@ -2478,6 +2502,21 @@ textarea {
 .menu-item:hover {
   background: var(--blue-soft);
   color: var(--blue-dark);
+}
+
+.menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.menu-item:disabled:hover {
+  background: transparent;
+  color: var(--ink);
+}
+
+.menu-item.danger:disabled:hover {
+  background: transparent;
+  color: var(--danger);
 }
 
 .menu-item.danger {
@@ -3999,7 +4038,8 @@ body.col-resizing * {
 
 .settings-layout {
   display: flex;
-  min-height: 380px;
+  height: 540px;
+  flex: none;
   gap: 14px;
 }
 
@@ -4050,6 +4090,7 @@ body.col-resizing * {
 .settings-body {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding-right: 4px;
 }
@@ -5020,4 +5061,289 @@ body.col-resizing * {
 
 .grid.has-col-comments thead th .col-type {
   margin-top: 0;
+}
+
+/* ---------- 新建连接：选择数据库类型 ---------- */
+
+.driver-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.driver-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, transform 0.12s ease;
+}
+
+.driver-card:hover {
+  border-color: var(--blue-line);
+  box-shadow: 0 6px 16px rgba(23, 32, 51, 0.08);
+  transform: translateY(-1px);
+}
+
+.driver-card:focus-visible {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px var(--blue-soft);
+}
+
+.driver-card-icon {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+}
+
+.driver-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.driver-card-name {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--ink);
+}
+
+.driver-card-desc {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.driver-card-port {
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.driver-card-go {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 18px;
+  line-height: 1;
+  transition: transform 0.12s ease, color 0.12s ease;
+}
+
+.driver-card:hover .driver-card-go {
+  color: var(--blue);
+  transform: translateX(2px);
+}
+
+.driver-picker-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-subtle);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+@media (max-width: 640px) {
+  .driver-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 未安装驱动的类型：置灰、不可点，显示「需安装驱动」 */
+.driver-card.unavailable {
+  opacity: 0.62;
+  cursor: not-allowed;
+  background: var(--panel-subtle);
+}
+
+.driver-card.unavailable:hover {
+  border-color: var(--border);
+  box-shadow: none;
+  transform: none;
+}
+
+.driver-card.unavailable .driver-card-go {
+  display: none;
+}
+
+.driver-card-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.driver-card-badge {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid #f0d5a3;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.driver-card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 文件型数据库（SQLite 等）：路径输入 + 浏览按钮 */
+.file-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.file-field .input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- 设置：数据库驱动 ---------- */
+
+.driver-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.driver-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.driver-status-icon {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  display: grid;
+  place-items: center;
+}
+
+.driver-status-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.driver-status-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.driver-status-meta {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.driver-status-pill {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.driver-status-pill.ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.driver-status-pill.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+/* ---------- 达梦驱动手动安装提醒 ---------- */
+.driver-install {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.driver-install-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--warn);
+}
+.driver-install-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.driver-install-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-subtle);
+}
+.driver-install-label {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.driver-install-cmd {
+  display: block;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+.driver-install-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.driver-install-download {
+  align-self: flex-start;
+}
+.driver-install-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-3);
 }

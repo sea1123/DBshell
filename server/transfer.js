@@ -310,7 +310,12 @@ export function createWriter(format, { table, columns, dialect = 'mysql' }) {
 }
 
 function wrapIdent(name, dialect) {
-  return dialect === 'postgres' ? `"${name}"` : `\`${name}\``
+  const text = String(name)
+  if (dialect === 'mssql') return `[${text.replace(/]/g, ']]')}]`
+  if (['postgres', 'oracle', 'dameng', 'sqlite'].includes(dialect)) {
+    return `"${text.replace(/"/g, '""')}"`
+  }
+  return `\`${text.replace(/`/g, '``')}\``
 }
 
 export function xlsxRowLimit() {

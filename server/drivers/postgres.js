@@ -3,8 +3,18 @@ import { getPool } from '../pools.js'
 import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
 import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
+import { BUILTIN_INSTALL, NETWORK_CAPABILITIES, networkForm } from './meta.js'
 
-export const meta = { id: 'postgres', label: 'PostgreSQL', defaultPort: 5432, quote: '"' }
+export const meta = {
+  id: 'postgres',
+  label: 'PostgreSQL',
+  defaultPort: 5432,
+  defaultUser: 'postgres',
+  quote: '"',
+  form: networkForm({ databasePlaceholder: '例如 postgres，可留空' }),
+  capabilities: NETWORK_CAPABILITIES,
+  install: BUILTIN_INSTALL,
+}
 
 const SYSTEM_SCHEMAS = new Set(['pg_catalog', 'information_schema'])
 

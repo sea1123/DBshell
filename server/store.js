@@ -4,11 +4,18 @@ import path from 'node:path'
 import { DATA_DIR, ensureDataDir } from './config.js'
 import { encrypt, decrypt } from './secret.js'
 import { HttpError } from './errors.js'
+import { driverMetas, getDriverMeta } from './drivers/index.js'
 
 const FILE = path.join(DATA_DIR, 'connections.json')
 const VERSION = 1
 
-const DRIVERS = new Set(['mysql', 'postgres'])
+/** 注册表里有哪些驱动就接受哪些（MySQL / PostgreSQL / 以后新增的库） */
+const DRIVERS = new Set(driverMetas.map((meta) => meta.id))
+
+/** 主机型 / 文件型由驱动 meta.form 决定 */
+function isFileDriver(driver) {
+  return getDriverMeta(driver)?.form?.kind === 'file'
+}
 
 let cache = null
 
@@ -39,11 +46,12 @@ function readAll() {
     id: String(c.id),
     name: String(c.name || ''),
     driver: String(c.driver || 'mysql'),
-    host: String(c.host || '127.0.0.1'),
-    port: Number(c.port) || (c.driver === 'postgres' ? 5432 : 3306),
+    host: String(c.host || (isFileDriver(c.driver) ? '' : '127.0.0.1')),
+    port: Number(c.port) || getDriverMeta(c.driver)?.defaultPort || 3306,
     user: String(c.user || ''),
     password: decrypt(c.password),
     database: String(c.database || ''),
+    file: String(c.file || ''),
     ssl: Boolean(c.ssl),
     // SSH 隧道配置（密码同样加密保存）
     ssh: {
@@ -90,6 +98,7 @@ export function toPublic(conn) {
     port: conn.port,
     user: conn.user,
     database: conn.database,
+    file: conn.file || '',
     ssl: conn.ssl,
     ssh: {
       enabled: Boolean(conn.ssh?.enabled),
@@ -122,28 +131,45 @@ export function findConnection(id) {
 
 function validate(input, existing = {}) {
   const driver = String(input.driver ?? existing.driver ?? '').toLowerCase()
-  if (!DRIVERS.has(driver)) throw new HttpError(400, '不支持的数据库类型（目前支持 MySQL / PostgreSQL）')
+  const meta = getDriverMeta(driver)
+  if (!meta || !DRIVERS.has(driver)) {
+    throw new HttpError(400, `不支持的数据库类型：${driver || '（空）'}`)
+  }
 
-  const host = String(input.host ?? existing.host ?? '').trim()
-  if (!host) throw new HttpError(400, '主机不能为空')
+  const fileDriver = meta.form?.kind === 'file'
+  const file = String(input.file ?? existing.file ?? '').trim()
 
-  const defaultPort = driver === 'postgres' ? 5432 : 3306
-  const port = Number(input.port ?? existing.port ?? defaultPort)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new HttpError(400, '端口必须是 1-65535 的整数')
+  let host = ''
+  let port = 0
+  let user = ''
 
-  const user = String(input.user ?? existing.user ?? '').trim()
-  if (!user) throw new HttpError(400, '用户名不能为空')
+  if (fileDriver) {
+    if (!file) throw new HttpError(400, '数据库文件不能为空')
+  } else {
+    host = String(input.host ?? existing.host ?? '').trim()
+    if (!host) throw new HttpError(400, '主机不能为空')
 
-  const name = String(input.name ?? existing.name ?? '').trim() || `${host}:${port}`
+    const defaultPort = meta.defaultPort || 3306
+    port = Number(input.port ?? existing.port ?? defaultPort)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new HttpError(400, '端口必须是 1-65535 的整数')
+
+    user = String(input.user ?? existing.user ?? '').trim()
+    if (!user) throw new HttpError(400, '用户名不能为空')
+  }
+
+  const fallbackName = fileDriver ? path.basename(file) : `${host}:${port}`
+  const name = String(input.name ?? existing.name ?? '').trim() || fallbackName
   const database = String(input.database ?? existing.database ?? '').trim()
 
   // 密码：未传该字段表示「保持不变」；传空字符串表示「清空」
   const password = input.password === undefined ? (existing.password ?? '') : String(input.password)
 
   return {
-    driver, host, port, user, name, database, password,
-    ssl: Boolean(input.ssl ?? existing.ssl ?? false),
-    ssh: validateSsh(input.ssh, existing.ssh),
+    driver, host, port, user, name, database, file, password,
+    ssl: fileDriver ? false : Boolean(input.ssl ?? existing.ssl ?? false),
+    ssh: fileDriver
+      ? { enabled: false, host: '', port: 22, user: '', password: '', keyPath: '', passphrase: '' }
+      : validateSsh(input.ssh, existing.ssh),
   }
 }
 

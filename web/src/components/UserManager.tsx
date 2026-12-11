@@ -88,6 +88,10 @@ const emptyForm = (isPg: boolean): FormState => ({
 export function UserManager({ conn, onClose }: Props) {
   const toast = useToast()
   const isPg = conn.driver === 'postgres'
+  const isMysql = ['mysql', 'mariadb', 'tidb'].includes(conn.driver)
+  /** SQL Server / Oracle / 达梦：用「角色 / 系统权限」模型，没有 host / 资源限制 / 库级勾选 */
+  const isNative = !isMysql && !isPg
+  const tabs = isMysql || isPg ? TABS : TABS.filter((item) => item.key !== 'advanced' && item.key !== 'schema')
 
   const [users, setUsers] = useState<DbUser[]>([])
   const [loading, setLoading] = useState(true)
@@ -183,29 +187,32 @@ export function UserManager({ conn, onClose }: Props) {
     const original = editing && editing !== 'new' ? editing : null
     return {
       name: form.name.trim(),
-      host: isPg ? undefined : form.host.trim() || 'localhost',
+      // host / plugin / 资源限制只有 MySQL 系有意义
+      host: isMysql ? form.host.trim() || 'localhost' : undefined,
       originalName: original?.name,
-      originalHost: isPg ? undefined : original?.host,
-      plugin: isPg ? undefined : form.plugin || undefined,
+      originalHost: isMysql ? original?.host : undefined,
+      plugin: isMysql ? form.plugin || undefined : undefined,
       password: form.password || undefined,
-      expirePolicy: form.expirePolicy,
+      expirePolicy: isMysql ? form.expirePolicy : 'DEFAULT',
       expireDays: form.expireDays,
       locked: form.locked,
-      limits: isPg
-        ? { maxConnections: form.maxConnections }
-        : {
+      limits: isMysql
+        ? {
             maxQueries: form.maxQueries,
             maxUpdates: form.maxUpdates,
             maxConnections: form.maxConnections,
             maxUserConnections: form.maxUserConnections,
-          },
+          }
+        : isPg
+          ? { maxConnections: form.maxConnections }
+          : undefined,
       // PG 的角色属性塞进 serverPrivileges（后端按属性名处理）
       serverPrivileges: isPg
         ? PG_ATTRS.filter((key) => form.roleAttrs[key])
         : form.serverPrivileges,
-      schemaPrivileges: form.schemaPrivileges.filter((entry) => entry.database.trim()),
+      schemaPrivileges: isMysql || isPg ? form.schemaPrivileges.filter((entry) => entry.database.trim()) : [],
     }
-  }, [editing, form, isPg])
+  }, [editing, form, isMysql, isPg])
 
   /** 切到 SQL 预览页时现算一次，保证和保存时完全一致 */
   useEffect(() => {
@@ -450,7 +457,7 @@ export function UserManager({ conn, onClose }: Props) {
           <div className="user-editor danger">
             <div className="user-editor-title">
               <Icon name="warning" size={13} />
-              删除用户 <strong className="mono">{confirmDrop.name}{isPg ? '' : `@${confirmDrop.host}`}</strong>
+              删除用户 <strong className="mono">{confirmDrop.name}{isMysql ? `@${confirmDrop.host}` : ''}</strong>
             </div>
             <div className="form-grid">
               <div className="field span-2">
@@ -478,7 +485,7 @@ export function UserManager({ conn, onClose }: Props) {
   const isNew = editing === 'new'
   return (
     <Modal
-      title={isNew ? '新建用户' : `编辑用户 ${form.name}${isPg ? '' : `@${form.host}`}`}
+      title={isNew ? '新建用户' : `编辑用户 ${form.name}${isMysql ? `@${form.host}` : ''}`}
       subtitle={conn.name}
       onClose={() => setEditing(null)}
       width={980}
@@ -489,7 +496,7 @@ export function UserManager({ conn, onClose }: Props) {
           </button>
           <div style={{ flex: 1 }} />
           <span className="dim" style={{ fontSize: 11.5, marginRight: 4 }}>
-            {isPg ? 'PostgreSQL 角色' : 'MySQL 账号'}
+            {isPg ? 'PostgreSQL 角色' : isMysql ? 'MySQL 账号' : '数据库用户'}
           </span>
           <button className="btn primary sm" onClick={submit} disabled={busy} data-action="save-user">
             {busy ? <Icon name="spinner" size={13} className="spin" /> : <Icon name="check" size={13} />}
@@ -499,7 +506,7 @@ export function UserManager({ conn, onClose }: Props) {
       }
     >
       <div className="user-tabs">
-        {TABS.map((item) => (
+        {tabs.map((item) => (
           <button
             key={item.key}
             className={`user-tab ${tab === item.key ? 'active' : ''}`}
@@ -526,13 +533,13 @@ export function UserManager({ conn, onClose }: Props) {
             <label>用户名</label>
             <input className="input" value={form.name} onChange={(event) => patch({ name: event.target.value })} autoFocus />
           </div>
-          {isPg ? null : (
+          {isMysql ? (
             <div className="field">
               <label>主机</label>
               <input className="input" value={form.host} onChange={(event) => patch({ host: event.target.value })} />
             </div>
-          )}
-          {isPg ? null : (
+          ) : null}
+          {isMysql ? (
             <div className="field">
               <label>加密插件</label>
               <select className="input" value={form.plugin} onChange={(event) => patch({ plugin: event.target.value })}>
@@ -544,7 +551,7 @@ export function UserManager({ conn, onClose }: Props) {
                 ))}
               </select>
             </div>
-          )}
+          ) : null}
           <div className="field">
             <label>密码{isNew ? '' : '（留空则不修改）'}</label>
             <div className="password-field">
@@ -579,7 +586,7 @@ export function UserManager({ conn, onClose }: Props) {
               />
             </div>
           </div>
-          {isPg ? null : (
+          {isMysql ? (
             <div className="field">
               <label>密码过期策略</label>
               <select
@@ -592,8 +599,8 @@ export function UserManager({ conn, onClose }: Props) {
                 <option value="INTERVAL">按天数过期</option>
               </select>
             </div>
-          )}
-          {!isPg && form.expirePolicy === 'INTERVAL' ? (
+          ) : null}
+          {isMysql && form.expirePolicy === 'INTERVAL' ? (
             <div className="field">
               <label>有效天数</label>
               <input
@@ -622,7 +629,7 @@ export function UserManager({ conn, onClose }: Props) {
         </div>
       ) : null}
 
-      {tab === 'advanced' ? (
+      {tab === 'advanced' && isMysql ? (
         <div className="form-grid user-form">
           <div className="field">
             <label>每小时查询数 MAX_QUERIES_PER_HOUR（0=不限制）</label>
@@ -677,7 +684,8 @@ export function UserManager({ conn, onClose }: Props) {
         <div>
           <div className="user-priv-head">
             <span>
-              服务器级权限（<code>*.*</code>）· 已选 {isPg ? Object.values(form.roleAttrs).filter(Boolean).length : form.serverPrivileges.length} 项
+              {isNative ? '角色 / 系统权限' : isPg ? '角色属性' : '服务器级权限（*.*）'} · 已选{' '}
+              {isPg ? Object.values(form.roleAttrs).filter(Boolean).length : form.serverPrivileges.length} 项
             </span>
             {!isPg ? (
               <>
@@ -704,12 +712,14 @@ export function UserManager({ conn, onClose }: Props) {
           <div className="designer-hint" style={{ marginTop: 10 }}>
             {isPg
               ? 'PostgreSQL 没有全局权限位，这里对应角色属性；库级权限请在「库级权限」页签里配置。'
-              : '保存时会先 REVOKE ALL，再按勾选重新 GRANT。GRANT OPTION 允许该用户把权限转授给别人。'}
+              : isNative
+                ? '保存时按勾选追加 GRANT / 角色（不会自动撤销已有权限）；SQL Server 的权限名对应服务器角色。'
+                : '保存时会先 REVOKE ALL，再按勾选重新 GRANT。GRANT OPTION 允许该用户把权限转授给别人。'}
           </div>
         </div>
       ) : null}
 
-      {tab === 'schema' ? (
+      {tab === 'schema' && (isMysql || isPg) ? (
         <div>
           <div className="user-priv-head">
             <span>

@@ -3,8 +3,13 @@
 一个轻量级的数据库客户端（Navicat 的缩小版），浏览器界面 + 本地 Node 服务。
 可以直接双击运行，也可以打包成桌面程序。
 
-- 支持 **MySQL / MariaDB**、**PostgreSQL**
-- 连接管理（密码本机加密保存），连接节点显示服务器版本
+- 支持 **MySQL / MariaDB / TiDB / PostgreSQL / SQL Server / Oracle / SQLite / 达梦 DM8**
+  （后四种支持连接、SQL、库表/列浏览与结构查看、数据编辑、建表改表、索引设计、单表与整库导出）
+- 连接管理（密码本机加密保存，新建时先选数据库类型），连接节点显示服务器版本
+- **多数据库**：SQLite 为本地文件型（可写：写后自动落盘，首次写入前生成 `.bak` 备份）；
+  达梦驱动 dmdb 需自行放置（设置 → 数据库驱动），不随安装包分发；
+  用户管理 / 诊断在 SQL Server / Oracle / 达梦上是简化版（SQL Server 管 LOGIN，Oracle/达梦按角色 GRANT），
+  SQLite 没有用户与诊断概念
 - **仿 Navicat / DBeaver 的对象树**：库 → 表 / 视图 / 函数 / 触发器 分类（带数量、颜色区分）→ 对象 → 字段
   - 表名后面直接跟**表注释**（`download_record - 下载记录表`），再跟「列数 · 约行数」
   - 字段节点显示**列注释**（`download_speed 下载速度(字节/秒)`）、类型，并标出主键 `PK`、唯一键 `UQ`、普通索引 `IX`
@@ -183,7 +188,7 @@ PostgreSQL 没有 binlog，这个页签会提示改用 WAL + PITR（`pg_baseback
 
 **方式一：直接用 exe（推荐给同事/自己用）**
 
-双击 `release\DBShell-0.4.4-setup.exe` 安装，装完从开始菜单或桌面快捷方式启动。
+双击 `release\DBShell-0.5.0-setup.exe` 安装，装完从开始菜单或桌面快捷方式启动。
 不用装 Node，数据存在 `%APPDATA%\DBShell\dbshell-data`。
 
 > 没有代码签名，Windows SmartScreen 可能提示「未知发布者」，点「更多信息 → 仍要运行」。

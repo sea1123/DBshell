@@ -19,6 +19,22 @@ interface Props {
 const COMMON_TYPES: Record<string, string[]> = {
   mysql: ['int', 'bigint', 'smallint', 'tinyint', 'varchar(64)', 'varchar(255)', 'text', 'longtext', 'decimal(10,2)', 'datetime', 'timestamp', 'date', 'json', 'char(36)', 'blob'],
   postgres: ['integer', 'bigint', 'smallint', 'text', 'varchar(64)', 'varchar(255)', 'numeric(10,2)', 'timestamp', 'timestamptz', 'date', 'boolean', 'jsonb', 'uuid', 'bytea'],
+  mssql: ['int', 'bigint', 'smallint', 'tinyint', 'nvarchar(64)', 'nvarchar(255)', 'nvarchar(max)', 'varchar(64)', 'decimal(10,2)', 'datetime2', 'date', 'bit', 'uniqueidentifier', 'varbinary(max)'],
+  oracle: ['NUMBER(10)', 'NUMBER(19)', 'NUMBER(10,2)', 'VARCHAR2(64)', 'VARCHAR2(255)', 'VARCHAR2(4000)', 'CLOB', 'DATE', 'TIMESTAMP', 'CHAR(1)', 'RAW(16)'],
+  sqlite: ['INTEGER', 'TEXT', 'REAL', 'BLOB', 'NUMERIC', 'VARCHAR(64)', 'DATETIME'],
+  dameng: ['INT', 'BIGINT', 'SMALLINT', 'VARCHAR(64)', 'VARCHAR(255)', 'CLOB', 'DECIMAL(10,2)', 'DATETIME', 'DATE', 'TIMESTAMP', 'BIT'],
+}
+
+/** 各驱动默认的自增主键类型 */
+const DEFAULT_ID_TYPE: Record<string, string> = {
+  mysql: 'int',
+  mariadb: 'int',
+  tidb: 'int',
+  postgres: 'bigint',
+  mssql: 'int',
+  oracle: 'NUMBER(10)',
+  sqlite: 'INTEGER',
+  dameng: 'INT',
 }
 
 function blankColumn(): DesignColumn {
@@ -42,7 +58,7 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
   const toast = useToast()
   const [tableName, setTableName] = useState(table || '')
   const [comment, setComment] = useState('')
-  const [columns, setColumns] = useState<DesignColumn[]>([{ ...blankColumn(), name: 'id', type: driver === 'postgres' ? 'bigint' : 'bigint', primaryKey: true, autoIncrement: true, nullable: false }])
+  const [columns, setColumns] = useState<DesignColumn[]>([{ ...blankColumn(), name: 'id', type: DEFAULT_ID_TYPE[driver] || 'int', primaryKey: true, autoIncrement: true, nullable: false }])
   const [originalComment, setOriginalComment] = useState('')
   const [loading, setLoading] = useState(mode === 'alter')
   const [busy, setBusy] = useState(false)
@@ -51,6 +67,8 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
   const [showPreview, setShowPreview] = useState(false)
 
   const types = COMMON_TYPES[driver] || COMMON_TYPES.mysql
+  // SQLite 没有表/列注释（ddl.js 会忽略，隐藏输入框避免误导）
+  const supportsComment = driver !== 'sqlite'
 
   useEffect(() => {
     if (mode !== 'alter' || !table) return
@@ -209,11 +227,12 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
               <input
                 className="input"
                 value={comment}
+                disabled={!supportsComment}
                 onChange={(event) => {
                   setComment(event.target.value)
                   setPreview(null)
                 }}
-                placeholder="可选"
+                placeholder={supportsComment ? '可选' : 'SQLite 不支持注释'}
               />
             </div>
           </div>
@@ -241,7 +260,7 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
                   <th style={{ width: 56 }}>非空</th>
                   <th style={{ width: 86 }}>自增</th>
                   <th style={{ width: 130 }}>默认值</th>
-                  <th>注释</th>
+                  {supportsComment ? <th>注释</th> : null}
                   <th style={{ width: 62 }} />
                 </tr>
               </thead>
@@ -302,14 +321,16 @@ export function TableDesigner({ mode, connectionId, driver, database, schema, ta
                         title="数字和 CURRENT_TIMESTAMP 之类会原样拼进 DDL，其余按字符串加引号"
                       />
                     </td>
-                    <td>
-                      <input
-                        className="input sm"
-                        value={column.comment}
-                        onChange={(event) => update(index, { comment: event.target.value })}
-                        placeholder="可选"
-                      />
-                    </td>
+                    {supportsComment ? (
+                      <td>
+                        <input
+                          className="input sm"
+                          value={column.comment}
+                          onChange={(event) => update(index, { comment: event.target.value })}
+                          placeholder="可选"
+                        />
+                      </td>
+                    ) : null}
                     <td>
                       <div className="designer-actions">
                         <button className="mini-btn" onClick={() => move(index, -1)} title="上移" disabled={index === 0}>

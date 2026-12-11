@@ -59,6 +59,31 @@ const qs = (params: Record<string, string | number | undefined>) => {
 export const api = {
   meta: () => request<{ drivers: DriverMeta[] }>('/meta'),
 
+  /** 重新检测外部驱动（达梦 dmdb 手动安装后调用，省掉重启服务） */
+  reloadDriver: (id: string) =>
+    request<{ ok: boolean; driver: string; installed: boolean }>(`/drivers/${id}/reload`, {
+      method: 'POST',
+    }),
+
+  /** 从 npm 官方源安装外部驱动（用户点「安装驱动」触发） */
+  installDriver: (id: string) =>
+    request<{
+      ok: boolean
+      driver: string
+      installed: boolean
+      already?: boolean
+      version?: string
+      files?: number
+      source?: string
+    }>(`/drivers/${id}/install`, { method: 'POST', body: JSON.stringify({}) }),
+
+  /** 导入用户选择的驱动压缩包（zip / tgz，只复制不做下载） */
+  importDriverArchive: (id: string, fileName: string, data: string) =>
+    request<{ ok: boolean; driver: string; installed: boolean; files: number; version: string }>(
+      `/drivers/${id}/import-archive`,
+      { method: 'POST', body: JSON.stringify({ fileName, data }) },
+    ),
+
   listConnections: () => request<{ connections: Connection[] }>('/connections'),
 
   createConnection: (input: ConnectionInput) =>
@@ -414,20 +439,35 @@ export const api = {
     timeoutMs?: number
     /** 后台预览（双击表看数据）不写入 SQL 历史 */
     skipHistory?: boolean
+    /** 表标签页的明确目标（驱动据此判断结果集能否回表编辑） */
+    target?: { schema?: string; table: string }
   }) => request<QueryResponse>('/query', { method: 'POST', body: JSON.stringify(payload) }),
 }
 
 /** 按驱动类型给标识符加引号（表名里带空格/大写/中文时必需） */
 export function quoteIdent(name: string, driver: string) {
-  if (driver === 'postgres') return `"${name.replace(/"/g, '""')}"`
+  if (driver === 'mssql') return `[${name.replace(/]/g, ']]')}]`
+  if (['postgres', 'oracle', 'sqlite', 'dameng'].includes(driver)) {
+    return `"${name.replace(/"/g, '""')}"`
+  }
   return `\`${name.replace(/`/g, '``')}\``
 }
 
-/** MySQL 的表引用带库名，PostgreSQL 带 schema */
+/** 表的限定名：MySQL 带库，PostgreSQL / Oracle / 达梦带 schema，SQL Server 带 schema，SQLite 带库名 */
 export function qualifyTable(driver: string, database: string, schema: string, table: string) {
-  const d = driver === 'postgres' ? 'postgres' : 'mysql'
-  if (d === 'postgres') return `${quoteIdent(schema || 'public', d)}.${quoteIdent(table, d)}`
-  return `${quoteIdent(database, d)}.${quoteIdent(table, d)}`
+  switch (driver) {
+    case 'postgres':
+      return `${quoteIdent(schema || 'public', driver)}.${quoteIdent(table, driver)}`
+    case 'mssql':
+      return `${quoteIdent(schema || 'dbo', driver)}.${quoteIdent(table, driver)}`
+    case 'oracle':
+    case 'dameng':
+      return `${quoteIdent(schema || database, driver)}.${quoteIdent(table, driver)}`
+    case 'sqlite':
+      return `${quoteIdent(database || 'main', driver)}.${quoteIdent(table, driver)}`
+    default:
+      return `${quoteIdent(database, driver)}.${quoteIdent(table, driver)}`
+  }
 }
 
 export function buildPreviewSql(
@@ -439,8 +479,14 @@ export function buildPreviewSql(
   filter = '',
 ) {
   const condition = String(filter || '').trim()
-  return `SELECT *
-FROM ${qualifyTable(driver, database, schema, table)}${condition ? `
-WHERE ${condition}` : ''}
-LIMIT ${limit};`
+  const from = qualifyTable(driver, database, schema, table)
+  const where = condition ? `\nWHERE ${condition}` : ''
+  if (driver === 'mssql') {
+    return `SELECT TOP ${limit} *\nFROM ${from}${where};`
+  }
+  if (driver === 'oracle' || driver === 'dameng') {
+    // Oracle 11g 没有 FETCH FIRST，用 ROWNUM 子查询兼容；DM8 同样适用
+    return `SELECT * FROM (\nSELECT *\nFROM ${from}${where}\n) WHERE ROWNUM <= ${limit};`
+  }
+  return `SELECT *\nFROM ${from}${where}\nLIMIT ${limit};`
 }

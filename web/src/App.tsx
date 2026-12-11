@@ -74,9 +74,22 @@ export function App() {
 
   const [connections, setConnections] = useState<Connection[]>([])
   const [drivers, setDrivers] = useState<DriverMeta[]>([
-    { id: 'mysql', label: 'MySQL / MariaDB', defaultPort: 3306, quote: '`' },
+    { id: 'mysql', label: 'MySQL', defaultPort: 3306, quote: '`' },
     { id: 'postgres', label: 'PostgreSQL', defaultPort: 5432, quote: '"' },
   ])
+  /**
+   * 当前连接是否具备某项能力（query/browse/edit/ddl/users/routines/diagnose/binlog）。
+   * meta 还没加载到时按「支持」处理，避免首屏把 MySQL/PG 的入口误伤。
+   */
+  const can = useCallback(
+    (conn: Connection | null | undefined, capability: string) => {
+      if (!conn) return false
+      const meta = drivers.find((driver) => driver.id === conn.driver)
+      if (!meta?.capabilities) return true
+      return meta.capabilities.includes(capability)
+    },
+    [drivers],
+  )
   const [loadingConnections, setLoadingConnections] = useState(true)
   const [activeConnId, setActiveConnId] = useState<string | null>(null)
   const [dbStates, setDbStates] = useState<Record<string, DbLoadState>>({})
@@ -170,9 +183,16 @@ export function App() {
     }
   }, [toast])
 
+  const refreshDrivers = useCallback(() => {
+    api
+      .meta()
+      .then((result) => setDrivers(result.drivers))
+      .catch(() => {})
+  }, [])
+
   useEffect(() => {
     void loadConnections()
-    api.meta().then((result) => setDrivers(result.drivers)).catch(() => {})
+    refreshDrivers()
     // 只在首屏加载一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -504,6 +524,11 @@ export function App() {
           transaction: tab.wrapTransaction ?? false,
           // 表标签页的「看数据」属于后台预览：不写 SQL 历史
           skipHistory: tab.kind === 'table',
+          // 表标签页知道自己看的是哪张表：告诉驱动，结果集才能拿到回表编辑的上下文
+          target:
+            tab.kind === 'table' && (tab.table || tab.title)
+              ? { schema: tab.schema || tab.database, table: tab.table || tab.title }
+              : undefined,
         })
         const durationMs = Math.round(performance.now() - startedAt)
         if (filterRun) {
@@ -1076,6 +1101,25 @@ export function App() {
   )
 
   /**
+   * 「新建查询」用的连接与默认库：
+   * 1. 侧栏当前选中的连接（选中了库/表就跟着这个连接走）；
+   * 2. 当前激活标签页的连接；
+   * 3. 最近点过的连接（由 activeConnection 兜底）。
+   */
+  const newQueryTarget = useCallback((): { conn: Connection; database: string } | null => {
+    const selected = treeSelection ? connections.find((conn) => conn.id === treeSelection.connId) : null
+    const conn = selected ?? activeConnection
+    if (!conn) return null
+    return { conn, database: pickDatabase(conn) }
+  }, [treeSelection, connections, activeConnection, pickDatabase])
+
+  /** 所有「新建查询」入口共用的动作：跟着侧栏选中的连接走 */
+  const createQueryTab = useCallback(() => {
+    const target = newQueryTarget()
+    if (target) openQueryTab(target.conn, target.database)
+  }, [newQueryTarget, openQueryTab])
+
+  /**
    * 桌面版中文菜单通过 executeJavaScript 派发 'dbshell:menu' 事件，
    * 这里接住并映射成对应动作（浏览器里没有这个事件，自然不触发）。
    * 直接依赖实际用到的值，比维护一堆 ref 简单也更容易看懂。
@@ -1095,13 +1139,14 @@ export function App() {
         const bridge = desktopUpdates()
         if (bridge) void bridge.prepareSave()
       }
-      if (action === 'new-query' && activeConnection) {
-        openQueryTab(activeConnection, pickDatabase(activeConnection))
+      if (action === 'new-query') {
+        const target = newQueryTarget()
+        if (target) openQueryTab(target.conn, target.database)
       }
     }
     window.addEventListener('dbshell:menu', onMenu)
     return () => window.removeEventListener('dbshell:menu', onMenu)
-  }, [activeConnection, openQueryTab, pickDatabase])
+  }, [newQueryTarget, openQueryTab])
 
   /**
    * 自动更新：主进程在启动后静默检查，发现新版本会推送状态过来。
@@ -1317,9 +1362,13 @@ export function App() {
         filterError={activeTab.filterError}
         onDismissFilterError={() => updateTab(activeTab.id, { filterError: undefined })}
         onOpenValue={(payload) => setValueViewer(payload)}
-        onStageEdit={(statementIndex, rowIndex, colIndex, value, original) =>
-          stageEdit(activeTab.id, { statementIndex, rowIndex, colIndex, value, original })
+        onStageEdit={
+          tabConnection && !can(tabConnection, 'edit')
+            ? undefined
+            : (statementIndex, rowIndex, colIndex, value, original) =>
+                stageEdit(activeTab.id, { statementIndex, rowIndex, colIndex, value, original })
         }
+        readonlyReason={tabConnection && !can(tabConnection, 'edit') ? '当前数据库类型暂不支持编辑数据' : null}
         onDiscardEdits={() => discardEdits(activeTab.id)}
         onSaveEdits={() => saveEdits(activeTab.id)}
         pending={pendingEdits[activeTab.id] ?? []}
@@ -1341,17 +1390,21 @@ export function App() {
         </button>
         <button
           className="btn sm"
-          disabled={!activeConnection}
-          onClick={() => activeConnection && openQueryTab(activeConnection, pickDatabase(activeConnection))}
+          disabled={!activeConnection && !treeSelection}
+          onClick={createQueryTab}
         >
           <Icon name="terminal" size={13} />
           新建查询
         </button>
         <button
           className="btn sm"
-          disabled={!activeConnection}
+          disabled={!activeConnection || !can(activeConnection, 'users')}
           onClick={() => activeConnection && setUserManagerConn(activeConnection)}
-          title="管理数据库用户：账号、密码、服务器权限、库级权限"
+          title={
+            activeConnection && !can(activeConnection, 'users')
+              ? '当前数据库类型暂不支持用户管理'
+              : '管理数据库用户：账号、密码、服务器权限、库级权限'
+          }
           data-action="open-user-manager"
         >
           <Icon name="eye" size={13} />
@@ -1378,9 +1431,13 @@ export function App() {
         </button>
         <button
           className="btn sm"
-          disabled={!activeConnection}
+          disabled={!activeConnection || !can(activeConnection, 'diagnose')}
           onClick={() => openToolTab('diagnose', activeConnection, activeTab?.database || (activeConnection ? pickDatabase(activeConnection) : ''))}
-          title="慢 SQL、锁与长事务、binlog"
+          title={
+            activeConnection && !can(activeConnection, 'diagnose')
+              ? '当前数据库类型暂不支持诊断'
+              : '慢 SQL、锁与长事务、binlog'
+          }
           data-action="open-diagnose"
         >
           <Icon name="lock" size={13} />
@@ -1403,7 +1460,12 @@ export function App() {
           dbStates={dbStates}
           refreshSignal={refreshSignal}
           onLoadDatabases={loadDatabases}
-          onActivate={handleActivate}
+          onActivate={(conn) => {
+            handleActivate(conn)
+            // 当已经有别的连接的表/查询标签页时，activeConnId prop 会被标签页覆盖，
+            // Sidebar 里那个「按 activeConnId 自动加载库」的 effect 不会触发；这里显式补一次
+            loadDatabases(conn.id)
+          }}
           onNewConnection={() => setDialog({ mode: 'create' })}
           onReloadConnections={() => {
             setRefreshSignal((value) => value + 1)
@@ -1465,6 +1527,7 @@ export function App() {
           }}
           onImportDatabase={(conn, database) => setDbImportTarget({ conn, database })}
           onManageUsers={(conn) => setUserManagerConn(conn)}
+          canUse={can}
         />
 
         <div className="splitter" onPointerDown={startSidebarDrag} />
@@ -1560,8 +1623,8 @@ export function App() {
               ))}
               <button
                 className="tab-plus"
-                onClick={() => activeConnection && openQueryTab(activeConnection, pickDatabase(activeConnection))}
-                disabled={!activeConnection}
+                onClick={createQueryTab}
+                disabled={!activeConnection && !treeSelection}
                 title="新建查询"
               >
                 <Icon name="plus" size={14} />
@@ -1615,6 +1678,8 @@ export function App() {
                   schema={activeTab.schema || activeTab.database}
                   table={activeTab.table || activeTab.title}
                   driver={tabConnection?.driver ?? 'mysql'}
+                  readOnly={tabConnection ? !can(tabConnection, 'ddl') : false}
+                  indexReadOnly={tabConnection ? !can(tabConnection, 'index') : false}
                   onDesignIndex={(indexName) => {
                     if (!tabConnection) return
                     setIndexDesigner({
@@ -1736,8 +1801,16 @@ export function App() {
                         sql: text,
                       })
                     }}
-                    disabled={activeTab.running || !(tabConnection ?? activeConnection)}
-                    title="查看执行计划：是否走索引、有没有全表扫描"
+                    disabled={
+                      activeTab.running ||
+                      !(tabConnection ?? activeConnection) ||
+                      !can(tabConnection ?? activeConnection, 'diagnose')
+                    }
+                    title={
+                      (tabConnection ?? activeConnection) && !can(tabConnection ?? activeConnection, 'diagnose')
+                        ? '当前数据库类型暂不支持执行计划分析'
+                        : '查看执行计划：是否走索引、有没有全表扫描'
+                    }
                     data-action="analyze-sql"
                   >
                     <Icon name="schema" size={12} />
@@ -1776,7 +1849,9 @@ export function App() {
 
                   {tabConnection ? (
                     <span className="toolbar-meta">
-                      {tabConnection.driver === 'postgres' ? 'PostgreSQL' : 'MySQL'} · {tabConnection.host}:{tabConnection.port}
+                      {drivers.find((driver) => driver.id === tabConnection.driver)?.label ??
+                        (tabConnection.driver === 'postgres' ? 'PostgreSQL' : 'MySQL')}{' '}
+                      · {tabConnection.host}:{tabConnection.port}
                       {activeTab.database ? ` · ${activeTab.database}` : ''}
                     </span>
                   ) : null}
@@ -1818,7 +1893,7 @@ export function App() {
                     新建连接
                   </button>
                 ) : (
-                  <button className="btn primary" onClick={() => activeConnection && openQueryTab(activeConnection, pickDatabase(activeConnection))}>
+                  <button className="btn primary" onClick={createQueryTab}>
                     <Icon name="terminal" size={14} />
                     新建查询
                   </button>
@@ -2056,6 +2131,7 @@ export function App() {
           defaultDriver={dialog.conn?.driver ?? drivers[0]?.id ?? 'mysql'}
           onClose={() => setDialog(null)}
           onSaved={handleSaved}
+          onDriversChanged={refreshDrivers}
         />
       ) : null}
 

@@ -39,6 +39,8 @@ interface Props {
   /** 过滤条件执行失败的原因：浮在表格右下角，当前数据保留 */
   filterError?: string
   onDismissFilterError?: () => void
+  /** 驱动能力不足导致只读时的说明（优先于主键/查询形状的判断） */
+  readonlyReason?: string | null
 }
 
 function statementLabel(result: StatementResult, index: number): string {
@@ -75,6 +77,7 @@ export function ResultPane({
   filterBar,
   filterError,
   onDismissFilterError,
+  readonlyReason,
 }: Props) {
   const toast = useToast()
   const [activeIndex, setActiveIndex] = useState(0)
@@ -192,11 +195,13 @@ export function ResultPane({
     .filter(Boolean)
   const deleteTargets = rawTargets.filter((index) => index < rows.length)
   const allMarked = deleteTargets.length > 0 && deleteTargets.every((row) => pendingRows.deletes.includes(row))
-  const editBlockedReason = !editContext
-    ? '只有「整张表 / 单表列查询」的结果才能直接改；带 join、聚合、别名的结果不支持'
-    : editContext.primaryKey.length === 0
-      ? `表 ${editContext.table} 没有主键，无法定位要改的行（可以写 UPDATE 语句）`
-      : null
+  const editBlockedReason = readonlyReason
+    ? readonlyReason
+    : !editContext
+      ? '只有「整张表 / 单表列查询」的结果才能直接改；带 join、聚合、别名的结果不支持'
+      : editContext.primaryKey.length === 0
+        ? `表 ${editContext.table} 没有主键，无法定位要改的行（可以写 UPDATE 语句）`
+        : null
 
   const copyRows = async () => {
     if (!columns.length) return
@@ -234,9 +239,9 @@ export function ResultPane({
       </span>
     ) : null
 
-  /** 不可编辑的结果给个「只读」提示 */
+  /** 不可编辑的结果给个「只读」提示（驱动能力不足时即使没有 editContext 也提示） */
   const readonlyBadge =
-    active?.kind === 'rows' && editContext && !canEdit ? (
+    active?.kind === 'rows' && !canEdit && (editContext || readonlyReason) ? (
       <span
         className="result-info"
         style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}

@@ -10,7 +10,7 @@ import {
   autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap,
 } from '@codemirror/autocomplete'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
-import { sql, MySQL, PostgreSQL, keywordCompletionSource, schemaCompletionSource } from '@codemirror/lang-sql'
+import { sql, MySQL, MariaSQL, PostgreSQL, MSSQL, PLSQL, SQLite, keywordCompletionSource, schemaCompletionSource } from '@codemirror/lang-sql'
 import type { SQLNamespace } from '@codemirror/lang-sql'
 import type { DriverId } from '../types'
 
@@ -43,7 +43,18 @@ export function SqlEditor({ value, driver, schema, placeholderText, onChange, on
   const schemaSourceRef = useRef<{ schema?: SQLNamespace; source?: (ctx: any) => any }>({})
 
   useEffect(() => {
-    const dialect = driver === 'postgres' ? PostgreSQL : MySQL
+    const dialect =
+      driver === 'postgres'
+        ? PostgreSQL
+        : driver === 'mssql'
+          ? MSSQL
+          : driver === 'sqlite'
+            ? SQLite
+            : driver === 'oracle' || driver === 'dameng'
+              ? PLSQL
+              : driver === 'mariadb'
+                ? MariaSQL
+                : MySQL
     const completionCache = schemaSourceRef.current
 
     const dynamicSchemaSource = (context: any) => {

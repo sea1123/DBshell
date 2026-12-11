@@ -1,4 +1,4 @@
-export type DriverId = 'mysql' | 'postgres'
+export type DriverId = 'mysql' | 'postgres' | 'mariadb' | 'tidb' | 'mssql' | 'oracle' | 'sqlite' | 'dameng'
 
 export interface SshConfig {
   enabled: boolean
@@ -21,6 +21,8 @@ export interface Connection {
   port: number
   user: string
   database: string
+  /** 文件型数据库（SQLite 等）的数据库文件路径 */
+  file?: string
   ssl: boolean
   ssh?: SshConfigPublic
   hasPassword: boolean
@@ -46,6 +48,8 @@ export interface ConnectionInput {
   user: string
   password?: string
   database: string
+  /** 文件型数据库（SQLite 等）的数据库文件路径 */
+  file?: string
   ssl: boolean
   ssh?: SshInput
 }
@@ -327,11 +331,44 @@ export interface TestResult {
   error?: StatementError
 }
 
+export interface DriverFormField {
+  key: string
+  label: string
+  kind?: 'text' | 'number' | 'password' | 'file'
+  placeholder?: string
+  required?: boolean
+  /** 栅格占几列（表单是两列布局） */
+  span?: number
+}
+
+export interface DriverForm {
+  kind: 'network' | 'file'
+  fields: DriverFormField[]
+}
+
+export interface DriverInstall {
+  /** builtin=随安装包；module=用户自装（如达梦 dmdb） */
+  type: 'builtin' | 'module'
+  package?: string
+  dir?: string
+  hint?: string
+  /** 驱动目录的绝对路径（设置页「打开驱动目录」用） */
+  path?: string
+}
+
 export interface DriverMeta {
   id: DriverId
   label: string
   defaultPort: number
+  /** 新建连接时带出的默认用户名 */
+  defaultUser?: string
   quote: string
+  /** 连接表单字段；缺失时前端退回旧的两列固定表单 */
+  form?: DriverForm
+  /** 能力标记（query/browse/edit/ddl/users/routines/diagnose/binlog） */
+  capabilities?: string[]
+  install?: DriverInstall
+  installed?: boolean
 }
 
 export type TabKind = 'query' | 'table' | 'tool'

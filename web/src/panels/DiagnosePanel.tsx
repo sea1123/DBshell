@@ -33,6 +33,9 @@ export function DiagnosePanel({
 }: Props) {
   // 工具标签可能没带库，退回连接自身的默认库
   const database = incomingDatabase || conn.database || ''
+  // binlog / 自动回滚与 InnoDB / slow_query_log 开关是 MySQL 专属，其它库只显示慢 SQL 与锁
+  const isMysql = ['mysql', 'mariadb', 'tidb'].includes(conn.driver)
+  const tabs = isMysql ? TABS : TABS.filter((item) => item.key !== 'binlog' && item.key !== 'rollback')
   const toast = useToast()
   const [tab, setTab] = useState<TabKey>('slow')
   const [loading, setLoading] = useState(false)
@@ -80,10 +83,10 @@ export function DiagnosePanel({
   }, [conn.id, database, toast])
 
   useEffect(() => {
-    // 四个页签一次全加载：切过去时数据已经在了，不用等
+    // 四个页签一次全加载：切过去时数据已经在了，不用等（binlog 只有 MySQL 系有）
     void loadSlow()
     void loadLocks()
-    void loadBinlog()
+    if (isMysql) void loadBinlog()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conn.id, database])
 
@@ -137,7 +140,7 @@ export function DiagnosePanel({
   return (
     <div className="tool-panel">
       <div className="tool-tabs">
-        {TABS.map((item) => (
+        {tabs.map((item) => (
           <button
             key={item.key}
             className={`tool-tab ${tab === item.key ? 'active' : ''}`}
@@ -193,7 +196,7 @@ export function DiagnosePanel({
             <>
               <div className="tool-subbar">
                 <span className="dim">
-                  共 {slow.items?.length ?? 0} 条 · 来源 {slow.config?.source === 'pg_stat_statements' ? 'pg_stat_statements' : 'mysql.slow_log'}
+                  共 {slow.items?.length ?? 0} 条 · 来源 {slow.config?.source || 'mysql.slow_log'}
                 </span>
                 <span className="dim">
                   阈值 <input
@@ -207,7 +210,7 @@ export function DiagnosePanel({
                     style={{ width: 70, display: 'inline-block' }}
                   /> 秒
                 </span>
-                {slow.config?.source !== 'pg_stat_statements' ? (
+                {isMysql ? (
                   <>
                     <span className="dim">
                       慢查询日志
@@ -288,24 +291,26 @@ export function DiagnosePanel({
               {slow.config?.slowQueryLogFile ? (
                 <div className="dim">日志文件：{slow.config.slowQueryLogFile}</div>
               ) : null}
-              {/* 能运行时开的直接给开关，省得用户自己去敲 SQL */}
-              <div className="switch-row">
-                <button
-                  className="btn sm primary"
-                  disabled={switchBusy}
-                  onClick={async () => {
-                    await toggleSwitch('slow_query_log', true)
-                    await toggleSwitch('log_output', true, 'FILE,TABLE')
-                    await loadSlow()
-                  }}
-                  data-switch-action="enable-slow-log"
-                >
-                  一键开启慢查询日志
-                </button>
-                {slow.config?.logOutput ? (
-                  <span className="dim">当前 log_output = {slow.config.logOutput}</span>
-                ) : null}
-              </div>
+              {/* 能运行时开的直接给开关，省得用户自己去敲 SQL（仅 MySQL 系） */}
+              {isMysql ? (
+                <div className="switch-row">
+                  <button
+                    className="btn sm primary"
+                    disabled={switchBusy}
+                    onClick={async () => {
+                      await toggleSwitch('slow_query_log', true)
+                      await toggleSwitch('log_output', true, 'FILE,TABLE')
+                      await loadSlow()
+                    }}
+                    data-switch-action="enable-slow-log"
+                  >
+                    一键开启慢查询日志
+                  </button>
+                  {slow.config?.logOutput ? (
+                    <span className="dim">当前 log_output = {slow.config.logOutput}</span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           )
         ) : null}
@@ -326,47 +331,49 @@ export function DiagnosePanel({
                 ))}
               </div>
 
-              {/* 锁信息本身是只读的，不需要开关；这里放的是真正能运行时调整的 InnoDB 变量 */}
-              <div className="tool-subbar toggle-bar">
-                <span className="dim">InnoDB 设置</span>
-                <span className="dim diag-toggle">
-                  死锁写日志
-                  <span className={`switch ${String(locks.toggles?.innodb_print_all_deadlocks).toUpperCase() === 'ON' ? 'on' : ''}`}>
-                    <button
-                      className="switch-btn"
-                      disabled={switchBusy}
-                      onClick={() =>
-                        void toggleSwitch(
-                          'innodb_print_all_deadlocks',
-                          String(locks.toggles?.innodb_print_all_deadlocks).toUpperCase() !== 'ON',
-                          undefined,
-                          loadLocks,
-                        )
-                      }
-                      data-switch="innodb_print_all_deadlocks"
-                      title="开启后死锁会写进错误日志，方便排查"
-                    >
-                      {String(locks.toggles?.innodb_print_all_deadlocks).toUpperCase() === 'ON' ? '已开启' : '已关闭'}
-                    </button>
+              {/* 锁信息本身是只读的，不需要开关；这里放的是真正能运行时调整的 InnoDB 变量（仅 MySQL 系） */}
+              {isMysql ? (
+                <div className="tool-subbar toggle-bar">
+                  <span className="dim">InnoDB 设置</span>
+                  <span className="dim diag-toggle">
+                    死锁写日志
+                    <span className={`switch ${String(locks.toggles?.innodb_print_all_deadlocks).toUpperCase() === 'ON' ? 'on' : ''}`}>
+                      <button
+                        className="switch-btn"
+                        disabled={switchBusy}
+                        onClick={() =>
+                          void toggleSwitch(
+                            'innodb_print_all_deadlocks',
+                            String(locks.toggles?.innodb_print_all_deadlocks).toUpperCase() !== 'ON',
+                            undefined,
+                            loadLocks,
+                          )
+                        }
+                        data-switch="innodb_print_all_deadlocks"
+                        title="开启后死锁会写进错误日志，方便排查"
+                      >
+                        {String(locks.toggles?.innodb_print_all_deadlocks).toUpperCase() === 'ON' ? '已开启' : '已关闭'}
+                      </button>
+                    </span>
                   </span>
-                </span>
-                <span className="dim diag-toggle">
-                  锁等待超时
-                  <input
-                    className="input xs"
-                    type="number"
-                    min={1}
-                    defaultValue={locks.toggles?.innodb_lock_wait_timeout ?? 50}
-                    onBlur={(event) => {
-                      const next = Number(event.target.value)
-                      if (!Number.isFinite(next) || next < 1) return
-                      void toggleSwitch('innodb_lock_wait_timeout', true, next, loadLocks)
-                    }}
-                    style={{ width: 68, display: 'inline-block' }}
-                    data-switch-input="innodb_lock_wait_timeout"
-                  /> 秒
-                </span>
-              </div>
+                  <span className="dim diag-toggle">
+                    锁等待超时
+                    <input
+                      className="input xs"
+                      type="number"
+                      min={1}
+                      defaultValue={locks.toggles?.innodb_lock_wait_timeout ?? 50}
+                      onBlur={(event) => {
+                        const next = Number(event.target.value)
+                        if (!Number.isFinite(next) || next < 1) return
+                        void toggleSwitch('innodb_lock_wait_timeout', true, next, loadLocks)
+                      }}
+                      style={{ width: 68, display: 'inline-block' }}
+                      data-switch-input="innodb_lock_wait_timeout"
+                    /> 秒
+                  </span>
+                </div>
+              ) : null}
 
               {(locks.waits?.length ?? 0) > 0 ? (
                 <>

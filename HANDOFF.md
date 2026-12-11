@@ -1,7 +1,7 @@
 # DBShell 会话交接摘要
 
-- 日期：2026-12-06
-- 当前版本：**0.4.4**（已打包）
+- 日期：2026-12-11
+- 当前版本：**0.5.0**（已打包）
 - 工作目录：`D:\tool\数据库`
 - 技术栈：Electron 22（Chromium 108）+ React 19 + Vite + Node/Express；MySQL / PostgreSQL
 - 本地验证环境：MySQL 8.0.40 @ 127.0.0.1:3306（root），测试库 `cloud` / `studywords`
@@ -15,8 +15,14 @@
 - 新增**发布工具轻量版启动器**：`release/publisher/DBShell发布工具-0.4.4-轻量版.exe`（约 52 KB，需本机 Node）；
   Electron 版（65 MB）只保留源码，需要时 `npm run dist:publisher` 重新打包（本次改动，未发版，不进安装包）
 - 新增**表头列注释**：列名 / 类型 / 中文注释三行显示
-- 安装包产物：`release/DBShell-0.4.4-setup.exe`（76,071,074 字节）+ `.blockmap`
-- 版本号已同步：`package.json` / `package-lock.json` = 0.4.4
+- 新增**新建连接类型选择页**：先选 MySQL / PostgreSQL（驱动图标 + 默认端口），再填连接信息；
+  编辑连接仍直达表单（本次改动，未发版）
+- 新增**多数据库支持**：MySQL / MariaDB / TiDB / PostgreSQL / SQL Server / Oracle /
+  SQLite / 达梦 DM8（达梦驱动由用户自装）；新增设置 → 数据库驱动页；
+  SQL Server / Oracle / SQLite / 达梦已支持数据编辑、建表改表、单表导出、索引设计、整库导出，
+  以及（SQLite 除外）诊断与用户管理（本次改动，未发版）
+- 安装包产物：`release/DBShell-0.5.0-setup.exe`（82,202,903 字节）+ `.blockmap`
+- 版本号已同步：`package.json` / `package-lock.json` = 0.5.0；关于弹窗兜底文案 = 0.5.0
 - 更新源已接真实仓库：`https://gitee.com/shallowdream301/dbshell/raw/master/release/latest.json`
   （0.4.1 / 0.4.2 已发布；0.4.3 未发布，直接打成 0.4.4）
 - **本机 `D:\DBSHELL` 现装 0.4.1**
@@ -324,6 +330,338 @@ Ctrl++ 没反应。改完先**不打包**，等用户的打包指令。
 - 验证：workflow YAML 用 js-yaml 解析通过；`.gitignore` 检查过不会提交 `node_modules`/`release`/
   `dist`/`shots`/`*.log`/`nohup.out`。**未验证**：真正在 GitHub 上跑（本机无法触发 Actions）。
 
+## 本次改动（九，未发版）：新建连接先选数据库类型
+
+需求：参考 DBeaver，新建连接时先弹出数据库类型选择界面，选好类型再填连接信息。
+
+- 新增 `web/src/components/DriverLogo.tsx`：MySQL / PostgreSQL 品牌图标（simple-icons，CC0；
+  路径内联，品牌色 `#4479a1` / `#4169e1`）；没有配置图标的驱动退回通用数据库图标。
+- `ConnectionDialog.tsx`：新建连接分两步（`step: 'driver' | 'form'`）。
+  第 1 步是类型卡片（图标 + 名称 + 说明 + 默认端口，点一下进第 2 步）；
+  第 2 步沿用原来的表单，底部多一个「上一步」，只在新建时显示。
+  编辑连接直接从表单开始，不经过类型页。
+- 选类型仍走原来的 `changeDriver()`：端口 / 用户名只在当前值还是已知默认值（3306 / 5432、
+  root / postgres）时跟着切，用户手改过的不覆盖；表单里的「数据库类型」下拉保留，可随时改。
+- 样式：`styles.css` 末尾「新建连接：选择数据库类型」一节（`.driver-grid` / `.driver-card` /
+  `.driver-card-icon` / `.driver-picker-tip`，宽度 ≤640px 时变一列）。
+- 测试：新增 `scripts/verify-connection-picker.mjs`（26 项）：类型页内容、两张卡片的图标和默认端口、
+  MySQL / PostgreSQL 表单默认值、「上一步」、表单内切类型、编辑连接不经过类型页、控制台无报错；
+  截图 `shots/verify-20-connection-picker.png` ~ `verify-23-connection-edit.png`。
+  编辑态用临时连接（脚本开始/结束都会清掉），不会动用户的真实连接。
+- 验证：`npx tsc --noEmit`、`npm run build`、`node scripts/verify-connection-picker.mjs` 全过。
+- 未发版：版本号仍是 0.4.4，安装包未重新打。
+
+## 本次改动（十，未发版）：多数据库支持（第一批）
+
+需求：参考 DBeaver，新增多个数据库的连接；先弄清 DBeaver 怎么兼容很多数据库、达梦怎么接。
+调研结论单独写在 [docs/多数据库支持调研.md](docs/多数据库支持调研.md)：DBeaver 是 Eclipse/Java + JDBC，
+每个库一个 `ext.*` 插件，没有专属插件的库走 generic JDBC；达梦是自定义 JDBC 驱动（CSDN 教程同一做法）。
+
+本批落地 8 个类型（4 个协议家族 + 2 个别名）：
+
+| 类型 | 驱动实现 | 能力（本次改动（十一）之后） | 说明 |
+| --- | --- | --- | --- |
+| MySQL | `mysql2`（原有） | 全部 | 标签改为 `MySQL` |
+| MariaDB | 复用 `mysql.js` | 全部 | 端口 3306，不复制驱动代码 |
+| TiDB | 复用 `mysql.js` | 全部 | 端口 4000，MySQL 协议兼容 |
+| PostgreSQL | `pg`（原有） | 全部（无 binlog） | 不变 |
+| SQL Server | `mssql@10.0.4`（tedious，纯 JS） | query / browse / edit / ddl / export | 已用 SQL Server 2025 Express 实测 |
+| Oracle | `oracledb@6.10.0`（thin，不需要 Client） | query / browse / edit / ddl / export | schema 当库，ALTER SESSION 切模式；已用 Oracle 23ai Free 实测 |
+| SQLite | `sql.js@1.17.0`（WASM，纯 JS） | query / browse / edit / ddl / export | 文件型；可写（自动落盘 + `.bak`） |
+| 达梦 DM8 | 用户自装 `dmdb`，程序只做加载 | query / browse / edit / ddl / export | 许可证禁止二次分发；已用本机 DM8 实测 |
+
+（这张表记录的是「改动（十）」落幕时确定的框架；四种新驱动的能力在「改动（十一）」里补齐。）
+
+### 驱动框架
+
+- `server/drivers/meta.js`：公共的 `form`（network/file 字段定义）、`capabilities`、`install` 结构。
+  每个驱动模块的 `meta` 带这些字段，`/api/meta` 原样返回并附加 `installed`。
+- `server/drivers/index.js`：
+  - 别名驱动用 `wrapDriver(mysql, meta)` 实现（MariaDB / TiDB 与 MySQL 共用一份实现）；
+  - 缺失方法统一返回 501 + 中文提示（如「当前连接类型「SQLite」暂不支持编辑数据」），
+    `listRoutines` / `listTriggers` / `searchObjects` / `tableReferencedBy` / `serverVersion` 给空实现；
+  - 外部驱动注册表：`registerExternalDriver()` / `hasExternalDriver()` / `isDriverInstalled()`；
+  - 达梦在启动时检查 `dmdb` 是否存在，存在才注册，`/api/meta` 的 `installed` 随之为 true。
+- `server/store.js`：驱动集合从注册表来；文件型驱动（`meta.form.kind === 'file'`）不再校验 host/port/user，
+  保存 `file` 字段；连接名默认取文件名。`buildTempConnection` 同步支持文件型。
+- 前端：
+  - `ConnectionDialog.tsx` 按 `meta.form.fields` 渲染字段（主机型 / 文件型），
+    类型页按 `installed` 置灰并显示「需安装驱动」；新增 `file` 状态与「浏览…」；
+  - `DriverLogo.tsx` + `driver-logos.ts`：MySQL / MariaDB / TiDB / PostgreSQL / SQL Server / Oracle /
+    SQLite 品牌图标，达梦用「DM」字标；没有图标的驱动退回通用图标；
+  - 能力门控（`App.tsx` 的 `can()`）：数据编辑、建表/改表、用户管理、诊断、侧栏相关菜单按 capabilities 禁用；
+    `ResultPane` 增加 `readonlyReason`，没有 editContext 的只读结果也会显示「只读」；
+  - `StructurePanel` 增加 `readOnly`，驱动不支持 DDL 时列/索引不能双击改；
+  - `SqlEditor` 按驱动切方言（MSSQL / PLSQL / SQLite / MariaSQL / MySQL）；
+  - 表预览 SQL 按驱动拼：MySQL / PG / SQLite 用 `LIMIT`，SQL Server 用 `SELECT TOP`，
+    Oracle / 达梦用 `ROWNUM` 子查询；能力新增 `export`，新驱动暂不显示导出入口；
+  - 侧栏连接徽标与副标题：文件型显示文件路径，新增驱动各有缩写和配色。
+- 设置 → **数据库驱动**（`SettingsDialog.tsx`）：列出 8 种驱动与「可用 / 需安装驱动」，
+  显示驱动目录，桌面版可「打开驱动目录」；浏览器模式按钮置灰并提示手动打开。
+
+### 达梦驱动（`dmdb`）
+
+- 官方 npm 包 `dmdb` 是**纯 JS**（协议实现），Node ≥12 可用；但 LICENSE 明确禁止二次分发。
+- 因此仓里**没有** `dmdb` 依赖；加载顺序：
+  `DBSHELL_DMDB_PATH` → `%DBSHELL_DATA%\drivers\dmdb` → `%DBSHELL_DATA%\drivers\node_modules\dmdb` → 本地 `node_modules/dmdb`。
+- 没装时：类型页置灰、连接页提示安装路径；装好后重启即自动注册（`server/drivers/dameng.js`）。
+- `scripts/test-dameng-loader.mjs` 用假 dmdb 模块验证了加载/注册/test/listDatabases。
+- 本机实测：Oracle 23ai Free（127.0.0.1:1521 / `FREEPDB1`，SYSTEM）和 DM8（127.0.0.1:5236，SYSDBA）。
+  实测覆盖连接、schema 列表、表/列/索引/注释、SELECT、结构页；用了临时表 `DBSHELL_ORACLE_TEST` / `DBSHELL_DM_TEST`，验证后已 DROP。
+- 本机 dmdb 测试安装方式：在 `%DBSHELL_DATA%\drivers` 下 `npm install dmdb`（会连带 iconv-lite）；
+  这只是本机测试环境，**不要把 dmdb 或 drivers 目录提交进仓库/安装包**。
+- SQL Server 2025 Express 实测：为了连上，本机开启了 TCP 1433 和混合认证（`LoginMode=2`）；
+  测试用 `dbshell_verify` 登录 + `DBSHELL_SQL_TEST` 库已删除。DBShell 目前只支持 SQL 账号，
+  不支持 Windows 集成认证；命名实例需要先把端口固定（如 1433）。
+
+### 依赖与打包
+
+- 新增依赖：`mssql@10.0.4`、`oracledb@6.10.0`、`sql.js@1.17.0`。
+- Electron 22 = Node 16.17，三者都能在 Node 16 下加载（`scripts/compat-node16.cjs` 已验证，含 SQLite 真查询）。
+- `package.json` 的 `build.files` 做了裁剪：
+  - `sql.js` 只保留 `dist/sql-wasm.js` + `dist/sql-wasm.wasm`（31 MB → 约 0.75 MB）；
+  - 排除 `oracledb/build/**`（thin 模式不需要原生模块，约 3 MB）；
+  - 打包后 `release/win-unpacked/resources/app` 约 43 MB（node_modules 41 MB），
+    整个 `win-unpacked` 约 263 MB；**NSIS 安装包没有重新打**，仍是 0.4.4 的旧包。
+- 注意：tedious 16 依赖 `@azure/identity` / `@azure/keyvault-keys`，体积较大（@azure + es-abstract 约 22 MB）；
+  本次未裁剪，怕影响 SQL Server 加载。
+
+### 验证
+
+```bash
+npx tsc --noEmit
+npm run build
+node scripts/test-driver-registry.mjs
+node scripts/test-driver-aliases.mjs
+node scripts/test-driver-alias-live.mjs     # 用本机 MySQL 实测 MariaDB/TiDB 别名
+node scripts/test-connection-store-file.mjs
+node scripts/test-mssql-driver.mjs
+node scripts/test-oracle-driver.mjs
+node scripts/test-sqlite-driver.mjs
+node scripts/test-dameng-loader.mjs
+node scripts/verify-driver-form.mjs          # 需 build + 3001
+node scripts/verify-connection-picker.mjs    # 需 build + 3001（8 种类型）
+node scripts/verify-capability-gating.mjs    # 需 build + 3001 + 本机 MySQL
+node scripts/verify-sqlite-ui.mjs            # 需 build + 3001（真 SQLite 文件）
+node scripts/verify-driver-manager.mjs       # 需 build + 3001（设置页）
+node scripts/verify-packaged-multi-db.mjs    # 需先 dist:dir，启动打包版用 CDP 检查 8 种类型
+node scripts/verify-real-oracle-dameng.mjs   # 真 Oracle / 达梦（密码走环境变量）
+MSSQL_PASSWORD=... node scripts/verify-real-mssql.mjs # 真 SQL Server（测试库/账号需自备）
+node scripts/verify-ui-changes.mjs           # 旧回归
+ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe scripts/compat-node16.cjs
+```
+
+- 以上全部通过；截图：`shots/verify-20~25`（类型/表单）、`verify-27`（SQLite 数据）、
+  `verify-31~33`（meta 驱动表单）、`verify-34~36`（能力门控）、`verify-37`（驱动管理）、
+  `verify-38`（打包版类型页）、`verify-40/41`（真 Oracle / 达梦数据页）、`verify-42`（真 SQL Server 数据页）。
+- 打包版冒烟：在 `release/win-unpacked/resources/app` 里用 `ELECTRON_RUN_AS_NODE=1` 跑过
+  sql.js/mssql/oracledb 加载 + 驱动注册表 + SQLite 查询，输出 `PKG-NODE16-OK`；
+  另外用 `verify-packaged-multi-db.mjs` 启动真 GUI（CDP 直连），确认 8 张类型卡与达梦置灰。
+
+### 已知限制（本批）
+
+- 这批新驱动最初只做「连接 + SQL + 表/列浏览」；本次改动（十一）已补上数据编辑、
+  建表改表、单表导出。用户管理、诊断、索引设计仍未实现（能力门控隐藏；直接调接口返回 501）。
+- SQLite 现在是**可写**的：写语句成功后写回文件，首次写入前备份 `<file>.bak`，
+  文件被外部改过会拒绝写入（409）。改列类型/默认值仍不支持（SQLite 语法限制）。
+- SQL Server / Oracle / 达梦均已用本机实例实测；SQL Server 只支持 SQL 账号登录（Windows 集成认证未实现）。
+  本次的「真实编辑 + DDL」实测脚本已就绪，需要实例密码后执行。
+- Db2 / DuckDB / Apache Hive / Drill / Calcite Avatica 尚未接入；
+  Db2/Drill/Calcite 只有 JDBC，后续要么做 JDBC 桥（带/借 JRE），要么继续不承诺。
+- 达梦 `dmdb` 许可证仍需用户自行取得；后续如果要内置，必须先拿到书面授权。
+
+## 本次改动（十一，未发版）：新驱动补齐数据编辑 / 建表改表 / 导出
+
+需求：SQL Server / Oracle / SQLite / 达梦此前只做到「连接 + SQL + 表/列浏览」，
+现在要把**数据编辑（改/增/删）、建表改表、单表导出**补齐（用户管理 / 诊断 / 索引设计不在本轮）。
+
+### 能力变化
+
+| 类型 | 之前 | 现在 |
+| --- | --- | --- |
+| SQL Server | query / browse | query / browse / **edit** / **ddl** / **export** |
+| Oracle | query / browse | query / browse / **edit** / **ddl** / **export** |
+| SQLite | query / browse（只读） | query / browse / **edit** / **ddl** / **export**（可写） |
+| 达梦 DM8 | query / browse | query / browse / **edit** / **ddl** / **export** |
+
+索引设计新增能力标记 `CAPABILITY.INDEX`：只有 MySQL / PostgreSQL 声明，
+新驱动的索引行在结构页和侧栏按只读展示（不再误用 `ddl` 判断索引入口）。
+
+### 实现点
+
+- `server/ddl.js` 方言化：`quoteIdent` 支持 `[ ]` / `" "` / `` ` ` `；
+  `columnDef` 按方言处理自增（MSSQL `IDENTITY(1,1)`、Oracle/达梦 `GENERATED BY DEFAULT AS IDENTITY`、
+  SQLite `INTEGER PRIMARY KEY AUTOINCREMENT`）、注释（MSSQL 扩展属性 / Oracle、达梦 `COMMENT ON` / SQLite 不支持）；
+  `alterTableSql` 支持 ADD / RENAME / ALTER COLUMN / MODIFY / DROP COLUMN，SQL Server 改默认值给明确提示、
+  SQLite 改列类型直接拒绝（语法限制）；`copyTableSql` 按方言出 `SELECT INTO` / `CTAS` / `LIKE`。
+- `server/sql/row-edit.js`（新）：主键 + 乐观锁 WHERE 拼装、绑定变量占位符、insert 列拼装。
+  四个驱动共用，只传引用符和占位符（`?` / `:1` / `:n` / `@p1`）。
+- 四个驱动实现 `updateRow` / `insertRow` / `deleteRows`：
+  0 行受影响时再查一次，返回 `reason: unchanged | changed | missing`（前端会分别提示）。
+  编辑上下文：表标签页的预览 SELECT 带 `target: { schema, table }`（`/query` 新增字段），
+  驱动据此返回 `edit`（主键 + 列元数据），前端才能双击改单元格。
+- **SQLite 可写**：`runStatement` 不再拒绝写语句；写成功（或在事务里 COMMIT）后
+  `db.export()` 写回文件。首次写入前把原文件备份成 `<file>.bak`；
+  写前比对 mtime，被其他程序改过就返回 409「为避免覆盖已取消写入」。
+- 导出：`/api/export` 的 SELECT 按方言生成（`server/routes/transfer.js` 的 `buildExportSelect`）——
+  MySQL 反引号 + LIMIT、PG 双引号 + LIMIT、SQL Server `TOP (n)`、Oracle/达梦 `ROWNUM`、SQLite 无 schema 前缀；
+  SQL 格式导出的 `INSERT` 标识符也按方言转义。整库 SQL 脚本导出仍只支持 MySQL / PostgreSQL（其余返回 400 提示）。
+- 前端：`api.runQuery` 增加 `target`；`App.tsx` 只对表标签页传；`TableDesigner` 补 mssql / oracle / sqlite /
+  达梦的类型建议与默认自增类型，SQLite 隐藏注释输入（不支持）；结构面板增加 `indexReadOnly`。
+- 达梦仍只导出「加载器」：`createDriver()` 返回的对象补了 edit / DDL 方法，能力位随之更新。
+
+### 验证
+
+```bash
+npx tsc --noEmit
+npm run build
+node scripts/test-ddl-dialects.mjs      # 27 项：五种方言建表/改表/复制表 + 行编辑拼装
+node scripts/test-export-tables.mjs     # 7 项：单表导出 SQL 生成
+node scripts/test-mssql-driver.mjs      # 18 项（含 edit 上下文）
+node scripts/test-oracle-driver.mjs     # 10 项（含 edit 上下文）
+node scripts/test-sqlite-driver.mjs     # 26 项（真写入/落盘/.bak/DDL/回滚保护）
+node scripts/test-dameng-loader.mjs     # 4 项（假 dmdb：编辑 + DDL + edit 上下文）
+node scripts/verify-sqlite-ui.mjs       # 真 SQLite 文件：双击改单元格 → 保存 → 落盘 + 备份
+node scripts/verify-capability-gating.mjs
+node scripts/verify-ui-changes.mjs      # MySQL 编辑/回滚回归
+node scripts/verify-driver-form.mjs / verify-connection-picker.mjs / verify-table-filter.mjs
+node scripts/verify-real-edit-ddl.mjs mssql   # 真库编辑 + DDL（密码走环境变量，本轮未跑）
+```
+
+- 以上全部通过；截图：`shots/verify-27-sqlite-data.png` 等。
+- **真库实测已完成（2026-12-11）**，三个库全部通过：
+  - `node scripts/verify-real-edit-ddl.mjs oracle`（SYSTEM / FREEPDB1）：建表 → 插 2 行 → 改（乐观锁）→ 删 → 加列 → 导出，全过。
+  - `node scripts/verify-real-edit-ddl.mjs dameng`（SYSDBA）：全过。
+  - `node scripts/verify-real-edit-ddl.mjs mssql`：全过。本机 `sa` 是禁用状态，脚本用临时 sysadmin 账号
+    `dbshell_verify` 跑（跑完已 DROP LOGIN，无残留）。
+  - 密码支持环境变量或本机 `.secrets/db-passwords.json`（脚本会去掉 PowerShell 写的 BOM；
+    `password` 字段之外还可以带 `user` / `database` / `host` / `port`；环境变量优先）。
+- **真库实测抓出并修掉的两个 bug**：
+  1. **Oracle 写操作不提交**：`client.execute` 没显式传 `autoCommit`（node-oracledb 6 的 execute 默认 false，
+     不会继承 `connection.autoCommit`），INSERT/UPDATE/DELETE 返回成功但没落库。现在按
+     `autoCommit: !client.inTransaction` 显式提交，事务内仍不提交。
+  2. **Oracle / 达梦的加列语法**：`ALTER TABLE ... ADD COLUMN` 里 `COLUMN` 是 Oracle 保留字（ORA-03050）；
+     现在两种方言生成 `ALTER TABLE ... ADD (...)`，SQL Server 用 `ADD`，其余保持 `ADD COLUMN`。
+- 临时库清理：`test-sqlite-driver.mjs` / `verify-sqlite-ui.mjs` 都用系统临时目录，结束自动删除；
+  MySQL 回归脚本沿用旧流程（`cloud.zz_ui_verify_tmp`）。
+  真库实测后用 `sys.tables` / `all_tables` 检查过，没有残留的 `DBSHELL_EDIT_*` 表。
+
+### 已知限制（本轮）
+
+- SQL Server 改列**默认值**不自动生成（默认约束是具名对象，需先 DROP CONSTRAINT，提示手写 SQL）；
+  Oracle/达梦/SQLite 改默认值按方言支持。
+- SQLite 不支持直接改列类型 / 可空 / 默认值（SQLite 语法限制，给明确中文提示）；新增/改名/删列支持。
+- 用户管理、诊断（执行计划/慢 SQL/锁/结束会话）、索引设计、整库 SQL 导出仍未对四种新驱动开放。
+- SQL Server 仍只支持 SQL 账号（Windows 集成认证未实现）；达梦 dmdb 仍需用户自装。
+
+## 本次改动（十二，未发版）：新驱动补齐索引 / 诊断 / 用户管理 / 整库导出
+
+需求：在「改动（十一）」补齐编辑/DDL/导出之后，把剩余能力（索引设计、诊断、用户管理、整库 SQL 导出）
+也对 SQL Server / Oracle / 达梦 / SQLite 开放。
+
+### 能力变化
+
+| 类型 | 本次新增 | 说明 |
+| --- | --- | --- |
+| SQL Server | index / diagnose / users | 执行计划、慢 SQL、锁、KILL、LOGIN + 服务器角色 |
+| Oracle | index / diagnose / users | EXPLAIN PLAN、v$sql、v$session、CREATE USER / GRANT |
+| 达梦 DM8 | index / diagnose / users | EXPLAIN、v$sql、v$session、CREATE USER / GRANT |
+| SQLite | index | 索引设计（读 PRAGMA + CREATE/DROP INDEX）；无用户/诊断概念 |
+
+整库 SQL 导出：`/export/database` 不再只限 MySQL / PostgreSQL，四种新驱动都能导出（按方言生成）。
+
+### 实现点
+
+- **索引设计**：四个驱动实现 `tableIndexes` / `applyIndexChanges`（add/drop/modify，dryRun 预览），
+  主键索引与 SQLite 自动索引拒绝修改；`CAPABILITY.INDEX` 已加给新驱动，前端结构页/侧栏索引双击自动放开。
+- **诊断**：
+  - `explain`：SQL Server 用 `SET SHOWPLAN_ALL ON`（必须 `request.batch()`，默认 `query()` 走 RPC 不生效，
+    要开 max=1 的临时池保证同一连接）；Oracle 用 `EXPLAIN PLAN FOR` + `DBMS_XPLAN`（没有 PLAN_TABLE 时自动建会话级临时表）；
+    达梦用 `EXPLAIN <sql>`。
+  - `slowQueries`：SQL Server `sys.dm_exec_query_stats`、Oracle/达梦 `v$sql`。
+  - `locks` / `killSession`：SQL Server DMV + KILL；Oracle `v$transaction`/`v$session` + `ALTER SYSTEM KILL SESSION`；
+    达梦对应视图 + `SP_CLOSE_SESSION`。
+  - `DiagnosePanel` 按驱动隐藏 binlog / 自动回滚页签与 MySQL 专属开关（slow_query_log、InnoDB 设置），
+    慢 SQL 来源文案改为读 `config.source`。
+- **用户管理**：SQL Server 用 `sys.server_principals` / `CREATE LOGIN` / `ALTER SERVER ROLE`；
+  Oracle/达梦用 `dba_users` / `dba_sys_privs` / `dba_role_privs` / `CREATE USER` / `GRANT` / `ALTER USER`。
+  `UserManager` 对新驱动隐藏 host / 加密插件 / 密码过期 / 资源限制 / 库级权限页签，权限页显示「角色 / 系统权限」勾选。
+- **整库导出**：`server/dump.js` 按方言生成（MySQL/PG 原有路径保持不变）：
+  - 表结构：MySQL 用 `SHOW CREATE TABLE`；其余用 `describeTable` + `createTableSql` 重拼；
+  - 视图 / 函数 / 触发器：用 `describeObject` 取定义（Oracle/达梦的 ALL_SOURCE 补 `CREATE OR REPLACE` 前缀）；
+  - Oracle/达梦的 DROP 用匿名块吞掉「对象不存在」，SQLite 无 schema 前缀；
+  - `routes/transfer.js` 白名单放开，Sidebar 的「导出为 SQL 脚本」限制去掉。
+
+### 验证
+
+```bash
+node scripts/test-index-ddl.mjs      # 20 项：四驱动索引 SQL（dryRun）
+node scripts/test-dump-dialects.mjs  # 6 项：六种方言的整库导出片段
+node scripts/test-mssql-driver.mjs / test-oracle-driver.mjs / test-sqlite-driver.mjs / test-dameng-loader.mjs
+npx tsc --noEmit && npm run build
+node scripts/verify-capability-gating.mjs / verify-sqlite-ui.mjs / verify-ui-changes.mjs
+```
+
+- SQL Server 真库扩展实测已过：索引建/读/删、EXPLAIN（SHOWPLAN）、慢 SQL、锁、用户列表、SQL 预览、整库导出；
+  用临时 sysadmin 账号 `dbshell_verify` 跑，跑完已 DROP LOGIN，临时表已清理。
+- **达梦真库扩展实测已过（2026-12-11）**：索引建/读/删、EXPLAIN、慢 SQL、锁、用户列表、SQL 预览、整库导出。
+  实测发现达梦的视图/语法与 Oracle 不同，已按实测修正：
+  - 执行计划是 `EXPLAIN FOR <sql>`（不带 `FOR` 会报 -2002「执行未准备SQL语句」）；
+  - 会话/事务/等待视图是 **V$SESSIONS / V$TRX / V$TRXWAIT**（没有 V$SESSION）；
+  - 慢 SQL 用 **V$LONG_EXEC_SQLS**（没有 V$SQL）。
+  - 达梦临时表已 DROP，临时连接已删。
+- Oracle 的索引、诊断、用户管理**需要实例密码复验**（本机 Oracle 密码未知）；
+  代码路径与 SQL Server / 达梦同构，接口已就绪，建议用 `verify-real-edit-ddl.mjs` 同款思路补跑。
+
+### 已知限制
+
+- SQL Server 用户管理做的是**服务器级登录**（LOGIN + 服务器角色），不做数据库用户映射；
+- 用户管理前端对新驱动是简化版：没有 host / 资源限制 / 库级权限勾选，权限按角色与系统权限列表处理；
+- Oracle / 达梦的对象级权限（表/视图授权）只读展示，不在界面编辑；
+- 整库导出不处理外键顺序、自增/序列、用户与权限；
+- 达梦的 explain 文本是「列值拼接」，可读性一般；扫描警告目前只识别 `TBSCAN2` / `FULL SCAN` 这类关键字。
+
+### 达梦驱动安装（0.5.0）
+
+需求：用户没装 dmdb 时，点达梦卡片能直接装好，或者用本地压缩包导入。
+
+- 连接对话框点未安装的达梦卡片 → 安装面板（`ConnectionDialog.tsx` 的 `.driver-install`）：
+  - 方式一（推荐）：**一键「安装驱动」**——`POST /api/drivers/:id/install` 让后端从 npm 官方源
+    下载 dmdb（校验 `dist.integrity`），解压到 `<DBSHELL_DATA>\drivers\dmdb`，
+    并递归安装依赖（iconv-lite、safer-buffer）到 `<DBSHELL_DATA>\drivers\node_modules`，装完自动 reload；
+  - 方式二：复制 `npm install dmdb --prefix "<数据目录>\drivers"` 自己执行；
+  - 方式三：**「选择驱动文件」**——选本机 .zip / .tgz / .tar.gz，`POST /api/drivers/:id/import-archive`
+    解压、校验 package.json（name=dmdb）、替换目录、自动 reload；
+  - 「重新检测」→ `POST /api/drivers/:id/reload`，手动装完时用，不用重启服务。
+- 合规：驱动包不随安装包分发、不缓存、不中转；只有用户点「安装驱动」才发起下载，直连 npm registry。
+  面板里保留「因版权限制，达梦驱动不能随安装包分发」的说明。
+- 依赖：`server/driver-install.js` 里带一个简化 semver 选择器（^ / ~ / 精确 / >= / 复合范围），
+  只为了把 iconv-lite、safer-buffer 装全；不引入完整 npm 安装器。
+- 测试：
+  - `scripts/test-driver-install.mjs`（6 项）：tgz/zip 导入、不支持扩展名、包名不对、
+    假 registry 下载安装、integrity 失败；
+  - 真实 npm 冒烟：安装 dmdb 1.0.52452 + 依赖后 `require(dmdb)` 成功；
+  - 3012 临时服务端到端：`POST /drivers/dameng/install` 后 `/api/meta` 的 `installed=true`；
+  - `verify-connection-picker.mjs` / `verify-packaged-multi-db.mjs` 断言「安装驱动」「选择驱动文件」按钮。
+
+### 修复：新建查询不跟随侧栏选中的连接（0.5.0）
+
+- 现象：当前激活标签是 A 连接（如达梦）时，在左侧选中 B 连接（如 SQL Server）的库，
+  再点「新建查询」，新标签仍然用 A。
+- 原因：所有新建查询入口都用 `activeConnection`（当前标签/最近点过的连接），没看 `treeSelection`。
+- 修复：`App.tsx` 增加 `newQueryTarget()`（优先侧栏选中的连接，再退回 `activeConnection`）和
+  `createQueryTab()`；工具栏、标签栏「+」、欢迎页、中文菜单 `new-query` 四个入口统一走它。
+- 验证：`scripts/verify-new-query-target.mjs`——选 MySQL 的库新建查询用 MySQL，
+  选达梦的库新建查询改用达梦（之前的 bug 点）。
+
+### 修复：设置窗口尺寸不统一 / 关于副标题（0.5.0）
+
+- 设置对话框各分类高度原来随内容变化（数据存储页矮、数据库驱动页高），切换时窗口跳动。
+  现在 `.settings-layout` 固定 `height: 540px`（`flex: none`），内容在 `.settings-body` 内滚动，
+  各分类窗口尺寸一致。
+- 关于弹窗副标题去掉「· MySQL / PostgreSQL」，只保留「轻量数据库客户端」。
+- 验证：`scripts/verify-settings-layout.mjs`（比较两个分类的 offsetHeight + 关于文案）。
+
 ## 本会话完成的改动
 
 1. **自动检查改为静默**（0.4.2）
@@ -411,6 +749,7 @@ node scripts/verify-publisher-launcher.mjs  # 轻量版启动器：真启动、�
 node server/index.js                     # 3001
 node scripts/verify-update-ui.mjs        # 62 项，截图 shots/update-0*.png
 node scripts/verify-update-electron.mjs  # 真 Electron，30 项，截图 shots/update-1*.png
+node scripts/verify-connection-picker.mjs # 新建连接类型选择，25 项，截图 shots/verify-2*.png（需先 build + 起服务）
 env -u ELECTRON_RUN_AS_NODE npx electron scripts/verify-zoom-shortcuts.cjs  # 视图缩放快捷键，19 项
 # 验证打出来的解包版本身（0.4.3 已跑过，30 项全过）：
 DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe node scripts/verify-update-electron.mjs
@@ -479,9 +818,10 @@ npm run dist:win
 
 ## 下次继续的建议
 
-1. 把版本号提到 0.4.3（`package.json` / `package-lock.json` 同步），重新打一个安装包，
-   把「获取最新版本安装包」和新版 `latest.json` 一起发布
-2. 装一次新包，验证帮助菜单 → 获取最新版本安装包 → 文件落进「下载」目录 → 「打开所在文件夹」能定位
-3. 改更新相关逻辑后，四套测试都要跑；Electron 那套最接近真实路径
-4. 找一台 Mac 跑一次 `npm ci && npm run dist:mac`，验证 dmg / ad-hoc 签名 / 首次启动，
-   通过后再考虑给 mac 版补自动更新（现在的更新链路只做了 Windows NSIS）
+1. 剩余能力：用户管理、诊断（执行计划 / 慢 SQL / 锁 / 结束会话）、索引设计、整库 SQL 导出，
+   目前仍只对 MySQL / PostgreSQL 开放；要补的话按 `CAPABILITY` 逐个声明。
+2. 版本号与发版：改动累积了不少，发版前按「发布新版本的流程」走一遍（生成 latest.json + 传安装包）。
+3. 找一台 Mac 跑一次 `npm ci && npm run dist:mac`，验证 dmg / ad-hoc 签名 / 首次启动，
+   通过后再考虑给 mac 版补自动更新（现在的更新链路只做了 Windows NSIS）。
+4. 需要复验真库时：`node scripts/verify-real-edit-ddl.mjs mssql|oracle|dameng`
+   （密码走环境变量或 `.secrets/db-passwords.json`，脚本自建临时表并 DROP；2026-12-11 已三个库全过）。

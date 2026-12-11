@@ -6,6 +6,7 @@
 export function splitSql(input, dialect = 'mysql') {
   const text = String(input ?? '')
   const isPostgres = dialect === 'postgres'
+  const isMysql = ['mysql', 'mariadb', 'tidb'].includes(dialect)
   const statements = []
   let buf = ''
   let i = 0
@@ -23,7 +24,7 @@ export function splitSql(input, dialect = 'mysql') {
     const next = text[i + 1]
 
     // DELIMITER 指令：只有 MySQL 有，且只出现在行首
-    if (!isPostgres && (ch === 'D' || ch === 'd')) {
+    if (isMysql && (ch === 'D' || ch === 'd')) {
       const lineBegin = text.lastIndexOf('\n', i - 1) + 1
       if (/^[ \t]*$/.test(text.slice(lineBegin, i))) {
         const match = /^[Dd][Ee][Ll][Ii][Mm][Ii][Tt][Ee][Rr][ \t]+([^\s]+)/.exec(text.slice(i, i + 80))
@@ -46,7 +47,7 @@ export function splitSql(input, dialect = 'mysql') {
     }
 
     // MySQL 的 # 行注释（PostgreSQL 里 # 是运算符，不能当注释）
-    if (ch === '#' && !isPostgres) {
+    if (ch === '#' && isMysql) {
       while (i < n && text[i] !== '\n') buf += text[i++]
       continue
     }
@@ -122,6 +123,7 @@ export function splitSql(input, dialect = 'mysql') {
 export function isBlankSql(sql, dialect = 'mysql') {
   const text = String(sql ?? '')
   const isPostgres = dialect === 'postgres'
+  const isMysql = ['mysql', 'mariadb', 'tidb'].includes(dialect)
   let out = ''
   let i = 0
   const n = text.length
@@ -129,7 +131,7 @@ export function isBlankSql(sql, dialect = 'mysql') {
     const ch = text[i]
     const next = text[i + 1]
     if (ch === '-' && next === '-') { while (i < n && text[i] !== '\n') i++; continue }
-    if (ch === '#' && !isPostgres) { while (i < n && text[i] !== '\n') i++; continue }
+    if (ch === '#' && isMysql) { while (i < n && text[i] !== '\n') i++; continue }
     if (ch === '/' && next === '*') {
       i += 2
       while (i < n && !(text[i] === '*' && text[i + 1] === '/')) i++

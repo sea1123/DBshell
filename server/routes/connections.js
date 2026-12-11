@@ -1,8 +1,10 @@
 import express from 'express'
+import path from 'node:path'
 import {
   listConnections, createConnection, updateConnection, deleteConnection, getConnection, findConnection,
 } from '../store.js'
-import { getDriver, defaultPort, driverMetas } from '../drivers/index.js'
+import { getDriver, defaultPort, listDriverMetas, getDriverMeta, isDriverInstalled, reloadExternalDrivers } from '../drivers/index.js'
+import { importDriverArchive, installNpmDriver } from '../driver-install.js'
 import { dropPools } from '../pools.js'
 import { closeTunnel } from '../tunnel.js'
 import { HttpError, normalizeDbError } from '../errors.js'
@@ -11,9 +13,17 @@ export const router = express.Router()
 
 function buildTempConnection(body) {
   const driver = String(body.driver || '').toLowerCase()
-  if (!['mysql', 'postgres'].includes(driver)) throw new HttpError(400, '请选择数据库类型')
-  if (!body.host) throw new HttpError(400, '主机不能为空')
-  if (!body.user) throw new HttpError(400, '用户名不能为空')
+  const meta = getDriverMeta(driver)
+  if (!meta) throw new HttpError(400, '请选择数据库类型')
+
+  const fileDriver = meta.form?.kind === 'file'
+  const file = String(body.file || '').trim()
+  if (fileDriver) {
+    if (!file) throw new HttpError(400, '数据库文件不能为空')
+  } else {
+    if (!body.host) throw new HttpError(400, '主机不能为空')
+    if (!body.user) throw new HttpError(400, '用户名不能为空')
+  }
 
   // 编辑已保存的连接时，密码留空表示沿用已保存的密码
   let password = body.password == null ? null : String(body.password)
@@ -34,14 +44,15 @@ function buildTempConnection(body) {
   return {
     id: `tmp-${process.pid}`,
     driver,
-    host: String(body.host).trim(),
-    port: Number(body.port) || defaultPort(driver),
-    user: String(body.user).trim(),
+    host: fileDriver ? '' : String(body.host).trim(),
+    port: fileDriver ? 0 : Number(body.port) || meta.defaultPort || defaultPort(driver),
+    user: fileDriver ? '' : String(body.user).trim(),
     password: password || '',
     database: String(body.database || '').trim(),
-    ssl: Boolean(body.ssl),
+    file,
+    ssl: fileDriver ? false : Boolean(body.ssl),
     ssh: {
-      enabled: Boolean(sshSource?.enabled),
+      enabled: fileDriver ? false : Boolean(sshSource?.enabled),
       host: String(sshSource?.host || '').trim(),
       port: Number(sshSource?.port) || 22,
       user: String(sshSource?.user || '').trim(),
@@ -53,7 +64,71 @@ function buildTempConnection(body) {
 }
 
 router.get('/meta', (req, res) => {
-  res.json({ drivers: driverMetas })
+  res.json({ drivers: listDriverMetas() })
+})
+
+/**
+ * 重新检测外部驱动（目前只有达梦 dmdb）。
+ *
+ * 注意：达梦官方驱动受版权限制，**不提供软件内自动下载**，由用户手动安装；
+ * 这个接口只负责在用户装好后重新扫描并注册，省掉重启服务的步骤。
+ */
+router.post('/drivers/:id/reload', (req, res) => {
+  const meta = getDriverMeta(req.params.id)
+  if (!meta) throw new HttpError(404, `未知的数据库类型：${req.params.id}`)
+  if (meta.install?.type !== 'module') {
+    throw new HttpError(400, `「${meta.label}」是内置驱动，不需要重新检测`)
+  }
+  const installed = reloadExternalDrivers()
+  res.json({ ok: true, driver: meta.id, installed })
+})
+
+/**
+ * 安装外部驱动（用户点「安装驱动」后从 npm 官方源下载）。
+ *
+ * 合规：驱动包不随安装包分发、不缓存、不中转；只有用户明确点击后才下载，
+ * 装到用户自己的 %DBSHELL_DATA%/drivers 目录。
+ */
+router.post('/drivers/:id/install', async (req, res) => {
+  const meta = getDriverMeta(req.params.id)
+  if (!meta) throw new HttpError(404, `未知的数据库类型：${req.params.id}`)
+  if (meta.install?.type !== 'module') {
+    throw new HttpError(400, `「${meta.label}」是内置驱动，不需要安装`)
+  }
+  if (!meta.install.path || !meta.install.package) {
+    throw new HttpError(400, '驱动目录未配置，无法安装')
+  }
+  if (isDriverInstalled(meta) && !req.body?.force) {
+    return res.json({ ok: true, installed: true, already: true, driver: meta.id })
+  }
+  const targetDir = path.join(meta.install.path, meta.install.package)
+  const result = await installNpmDriver({ packageName: meta.install.package, targetDir })
+  const installed = reloadExternalDrivers()
+  res.json({ ok: true, installed, driver: meta.id, ...result })
+})
+
+/**
+ * 导入用户自己选择的驱动压缩包（.zip / .tgz / .tar.gz）。
+ * 只复制用户选中的文件，不下载。
+ */
+router.post('/drivers/:id/import-archive', async (req, res) => {
+  const meta = getDriverMeta(req.params.id)
+  if (!meta) throw new HttpError(404, `未知的数据库类型：${req.params.id}`)
+  if (meta.install?.type !== 'module') {
+    throw new HttpError(400, `「${meta.label}」是内置驱动，不需要导入`)
+  }
+  if (!meta.install.path || !meta.install.package) {
+    throw new HttpError(400, '驱动目录未配置，无法导入')
+  }
+  const targetDir = path.join(meta.install.path, meta.install.package)
+  const result = await importDriverArchive({
+    fileName: req.body?.fileName,
+    dataBase64: req.body?.data,
+    targetDir,
+    packageName: meta.install.package,
+  })
+  const installed = reloadExternalDrivers()
+  res.json({ ok: true, installed, driver: meta.id, ...result })
 })
 
 router.get('/connections', (req, res) => {

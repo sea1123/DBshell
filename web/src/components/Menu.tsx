@@ -8,6 +8,8 @@ export interface MenuItem {
   icon?: IconName
   danger?: boolean
   disabled?: boolean
+  /** 禁用时的悬停说明，例如「当前数据库暂不支持建表」 */
+  title?: string
   separator?: boolean
   onClick?: () => void
 }
@@ -62,6 +64,7 @@ export function Menu({ x, y, items, onClose, minWidth = 160 }: MenuProps) {
             key={`${item.label}-${index}`}
             className={`menu-item ${item.danger ? 'danger' : ''}`}
             disabled={item.disabled}
+            title={item.disabled ? item.title || '当前数据库暂不支持该操作' : item.title}
             onClick={() => {
               onClose()
               item.onClick?.()

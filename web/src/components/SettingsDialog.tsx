@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Modal } from './Modal'
 import { Icon } from './Icon'
+import { DriverLogo } from './DriverLogo'
 import { useToast } from './Toast'
 import { desktopApi } from '../desktop-api'
 import type { DesktopSettings } from '../desktop-api'
+import { api as serverApi } from '../api'
+import type { DriverMeta } from '../types'
 
 interface Props {
   onClose: () => void
 }
 
-type SectionKey = 'storage' | 'editor' | 'appearance'
+type SectionKey = 'storage' | 'drivers' | 'editor' | 'appearance'
 
 /** 设置左侧分类：后面加功能往这里挂就行（「关于」已经挪到 帮助 → 关于 DBShell） */
 const SECTIONS: Array<{ key: SectionKey; label: string; icon: 'database' | 'code' | 'eye'; soon?: boolean }> = [
   { key: 'storage', label: '数据存储', icon: 'database' },
+  { key: 'drivers', label: '数据库驱动', icon: 'database' },
   { key: 'editor', label: '编辑器', icon: 'code', soon: true },
   { key: 'appearance', label: '外观', icon: 'eye', soon: true },
 ]
@@ -23,6 +27,7 @@ export function SettingsDialog({ onClose }: Props) {
   const api = desktopApi()
   const [section, setSection] = useState<SectionKey>('storage')
   const [settings, setSettings] = useState<DesktopSettings | null>(null)
+  const [drivers, setDrivers] = useState<DriverMeta[]>([])
   const [draftDir, setDraftDir] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [needRestart, setNeedRestart] = useState(false)
@@ -42,6 +47,25 @@ export function SettingsDialog({ onClose }: Props) {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    serverApi
+      .meta()
+      .then((result) => setDrivers(result.drivers))
+      .catch(() => {})
+  }, [])
+
+  const driverDir = drivers.find((driver) => driver.install?.path)?.install?.path || ''
+
+  const openDriverDir = async () => {
+    if (!api || !driverDir) return
+    try {
+      const result = await api.openDir(driverDir)
+      if (!result.ok) toast.err(result.message || '打不开驱动目录')
+    } catch (err) {
+      toast.err((err as Error).message)
+    }
+  }
 
   const pick = async () => {
     if (!api) return
@@ -215,6 +239,63 @@ export function SettingsDialog({ onClose }: Props) {
                 ) : null}
               </>
             )
+          ) : null}
+
+          {section === 'drivers' ? (
+            <>
+              <div className="settings-field">
+                <div className="settings-label">数据库驱动</div>
+                <div className="settings-desc">
+                  内置驱动随安装包发布；标着「需安装驱动」的类型要先把对应驱动放进驱动目录，再重启 DBShell。
+                </div>
+                <div className="driver-status-list">
+                  {drivers.map((driver) => (
+                    <div className="driver-status-row" key={driver.id} data-driver-status={driver.id}>
+                      <span className="driver-status-icon">
+                        <DriverLogo id={driver.id} size={20} />
+                      </span>
+                      <div className="driver-status-main">
+                        <div className="driver-status-name">{driver.label}</div>
+                        <div className="driver-status-meta">
+                          {driver.install?.type === 'module'
+                            ? driver.install.hint || '需要手动安装驱动'
+                            : '内置驱动'}
+                        </div>
+                      </div>
+                      <span className={`driver-status-pill ${driver.installed ? 'ok' : 'warn'}`}>
+                        {driver.installed ? '可用' : '需安装驱动'}
+                      </span>
+                    </div>
+                  ))}
+                  {drivers.length === 0 ? <div className="dim">驱动列表加载中…</div> : null}
+                </div>
+              </div>
+
+              <div className="settings-field">
+                <div className="settings-label">驱动目录</div>
+                <div className="settings-path">
+                  <input className="input" value={driverDir || '（未提供）'} readOnly data-driver-dir />
+                  <button
+                    className="btn sm"
+                    onClick={() => void openDriverDir()}
+                    disabled={!api || !driverDir}
+                    data-action="open-driver-dir"
+                  >
+                    打开驱动目录
+                  </button>
+                </div>
+                {!api ? (
+                  <div className="settings-note">
+                    <Icon name="info" size={13} />
+                    <span>浏览器模式下不能直接打开目录，请手动复制上面的路径。</span>
+                  </div>
+                ) : null}
+                <div className="settings-desc">
+                  达梦 dmdb 的许可证禁止随安装包分发，需要自行获取后放到 <code>drivers/dmdb</code>；
+                  也可以设置 <code>DBSHELL_DMDB_PATH</code> 指向它。
+                </div>
+              </div>
+            </>
           ) : null}
 
           {section === 'editor' ? (

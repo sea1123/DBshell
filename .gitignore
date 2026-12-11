@@ -9,3 +9,6 @@ shots/
 nohup.out
 tools/publisher/config.local.json
 tools/publisher/publisher-config.local.json
+.secrets/
+# 达梦驱动包（LICENSE 禁止二次分发，不要提交到仓库）
+dmdb-*.zip

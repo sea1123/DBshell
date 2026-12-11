@@ -90,8 +90,8 @@ router.post('/query', async (req, res) => {
     if (wrapTransaction) {
       await client.query('BEGIN')
       transactionOpen = true
-      if (conn.driver === 'mysql') {
-        warnings.push('MySQL 的 DDL（CREATE / ALTER / DROP / TRUNCATE）会隐式提交，在整体事务里也回滚不了')
+      if (['mysql', 'mariadb', 'tidb'].includes(conn.driver)) {
+        warnings.push('MySQL 协议系的 DDL（CREATE / ALTER / DROP / TRUNCATE）会隐式提交，在整体事务里也回滚不了')
       }
     }
 
@@ -102,12 +102,15 @@ router.post('/query', async (req, res) => {
       try {
         // rowLimit 给驱动：能流式的就走流式（读满即停），不能流式的再整块读回来
         const rowLimit = Math.max(1, Math.min(maxRows, remainingRows))
+        // 表标签页会带 target（明确的库表）：驱动据此判断结果集能否回表编辑
+        const target = statements.length === 1 && body.target && body.target.table ? body.target : undefined
         const outcome = await driver.runStatement(client, sql, {
           timeoutMs: perStatementTimeout,
           database,
           rowLimit,
           inTransaction: transactionOpen,
           conn,
+          target,
         })
         const elapsedMs = Math.round(performance.now() - t0)
 
