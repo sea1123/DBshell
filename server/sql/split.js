@@ -133,6 +133,8 @@ export function isBlankSql(sql, dialect = 'mysql') {
     if (ch === '-' && next === '-') { while (i < n && text[i] !== '\n') i++; continue }
     if (ch === '#' && isMysql) { while (i < n && text[i] !== '\n') i++; continue }
     if (ch === '/' && next === '*') {
+      // MySQL 的 /*! ... */ 是可执行注释，不能被当成空白丢掉
+      if (isMysql && text[i + 2] === '!') return false
       i += 2
       while (i < n && !(text[i] === '*' && text[i + 1] === '/')) i++
       i = Math.min(n, i + 2)

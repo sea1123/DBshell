@@ -8,6 +8,9 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('dbshell', {
+  /** 本机私有视图注释；不进入数据库 */
+  getViewAnnotations: () => ipcRenderer.invoke('dbshell:view-annotations:get'),
+  setViewAnnotation: (key, patch) => ipcRenderer.invoke('dbshell:view-annotations:set', key, patch),
   /** 当前设置：数据目录、配置文件位置、是否可改 */
   getSettings: () => ipcRenderer.invoke('dbshell:settings:get'),
   /** 打开系统目录选择框，返回选中的绝对路径（取消返回 null） */
@@ -22,6 +25,10 @@ contextBridge.exposeInMainWorld('dbshell', {
   openDir: (dir) => ipcRenderer.invoke('dbshell:settings:open-dir', dir),
   /** 版本信息，用于「关于」 */
   versions: () => ipcRenderer.invoke('dbshell:settings:versions'),
+
+  /** 导入转换：先弹系统保存框拿到一次性 token，再用 token 写入文件 */
+  chooseConvertSavePath: (options) => ipcRenderer.invoke('dbshell:convert:choose-save-path', options || {}),
+  writeConvertFile: (token, base64) => ipcRenderer.invoke('dbshell:convert:write-save-file', token, base64),
 
   /** 自动更新：检查 / 下载 / 安装 / 稍后 / 跳过 */
   updates: {

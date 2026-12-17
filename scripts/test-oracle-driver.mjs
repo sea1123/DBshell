@@ -9,7 +9,13 @@
  */
 import assert from 'node:assert/strict'
 import { getDriver, getDriverMeta } from '../server/drivers/index.js'
-import { runStatement } from '../server/drivers/oracle.js'
+import {
+  runStatement,
+  ownerOf,
+  loadUsers,
+  loadGrants,
+  executeUserStatements,
+} from '../server/drivers/oracle.js'
 
 let passed = 0
 async function check(name, fn) {
@@ -32,7 +38,7 @@ await check('Oracle 元数据正确', () => {
   assert.equal(meta.quote, '"')
   assert.equal(meta.form.kind, 'network')
   assert.equal(meta.form.fields.find((field) => field.key === 'database').label, '服务名 / SID')
-  assert.deepEqual(meta.capabilities.sort(), ['browse', 'ddl', 'diagnose', 'edit', 'export', 'index', 'query', 'users'])
+  assert.deepEqual(meta.capabilities.sort(), ['browse', 'ddl', 'diagnose', 'edit', 'export', 'index', 'query', 'rollback', 'users'])
 })
 await check('getDriver 返回 oracle 模块', () => {
   const driver = getDriver('ORACLE')
@@ -48,9 +54,25 @@ await check('buildUserSql 生成 CREATE USER + GRANT', () => {
     password: "p'w",
     serverPrivileges: ['CONNECT', 'RESOURCE'],
   })
-  assert.equal(statements[0], `CREATE USER "TEST_USER" IDENTIFIED BY 'p''w'`)
+  assert.equal(statements[0], `CREATE USER "TEST_USER" IDENTIFIED BY "p'w"`)
   assert.ok(statements.includes('GRANT CONNECT TO "TEST_USER"'))
   assert.ok(statements.includes('GRANT RESOURCE TO "TEST_USER"'))
+})
+await check('Oracle 密码中的双引号会正确转义', () => {
+  const statements = getDriver('oracle').buildUserSql({
+    mode: 'create',
+    name: 'TEST_USER',
+    password: 'p"w',
+  })
+  assert.equal(statements[0], `CREATE USER "TEST_USER" IDENTIFIED BY "p""w"`)
+})
+await check('修改 Oracle 用户密码使用 quoted identifier 语法', () => {
+  const statements = getDriver('oracle').buildUserSql({
+    mode: 'update',
+    name: 'TEST_USER',
+    password: "p'w",
+  })
+  assert.equal(statements[0], `ALTER USER "TEST_USER" IDENTIFIED BY "p'w"`)
 })
 
 await check('dropUser 确认名不一致直接 400', async () => {
@@ -67,9 +89,102 @@ await check('killSession 非法会话号直接 400', async () => {
   )
 })
 
+await check('schema 解析：服务名不能当 schema（ORA-01435 回归）', () => {
+  const conn = { user: 'system', database: 'FREEPDB1' }
+  assert.equal(ownerOf(conn, 'FREEPDB1'), 'SYSTEM', '服务名回退到登录用户同名 schema')
+  assert.equal(ownerOf(conn, 'freepdb1'), 'SYSTEM', '大小写不敏感')
+  assert.equal(ownerOf(conn, 'APP'), 'APP', '真正选中的 schema 原样使用')
+  assert.equal(ownerOf(conn, ''), 'SYSTEM', '没选 schema 时回退登录用户')
+  assert.equal(ownerOf({ user: 'scott', database: 'ORCL' }, 'ORCL'), 'SCOTT')
+})
+
 function fakeClient(execute) {
   return { execute }
 }
+
+/** 按 SQL 返回结果的假 Oracle 连接（loadUsers / loadGrants 只用到 execute） */
+function fakeOracleConnection(handler) {
+  return {
+    async execute(sql, binds) {
+      return handler(String(sql), binds || {})
+    },
+  }
+}
+
+await check('权限不足时 loadUsers 退回 ALL_USERS 并标记受限', async () => {
+  const connection = fakeOracleConnection((sql) => {
+    if (/FROM dba_users/i.test(sql)) throw new Error('ORA-01031: insufficient privileges')
+    if (/FROM all_users/i.test(sql)) return { rows: [{ USERNAME: 'APP' }, { USERNAME: 'USER' }] }
+    return { rows: [] }
+  })
+  const result = await loadUsers(connection)
+  assert.equal(result.limited, true)
+  assert.deepEqual(result.rows.map((row) => row.USERNAME), ['APP', 'USER'])
+})
+
+await check('DBA_USERS 可读时 loadUsers 不标记受限', async () => {
+  const connection = fakeOracleConnection((sql) => {
+    if (/oracle_maintained/i.test(sql)) throw new Error('ORA-00904: invalid identifier')
+    if (/FROM dba_users/i.test(sql)) {
+      return { rows: [{ USERNAME: 'APP', ACCOUNT_STATUS: 'OPEN', DEFAULT_TABLESPACE: 'USERS' }] }
+    }
+    return { rows: [] }
+  })
+  const result = await loadUsers(connection)
+  assert.equal(result.limited, false)
+  assert.equal(result.rows[0].USERNAME, 'APP')
+})
+
+await check('读不到 DBA 权限视图时 loadGrants 不抛 ORA-01031，返回 permissionLimited', async () => {
+  const connection = fakeOracleConnection((sql) => {
+    if (/dba_sys_privs|dba_role_privs|dba_tab_privs/i.test(sql)) {
+      throw new Error('ORA-01031: insufficient privileges')
+    }
+    if (/SELECT USER AS user_name/i.test(sql)) return { rows: [{ USER_NAME: 'APP' }] }
+    if (/session_privs/i.test(sql)) return { rows: [] }
+    if (/session_roles/i.test(sql)) return { rows: [] }
+    return { rows: [] }
+  })
+  const detail = await loadGrants(connection, 'OTHER')
+  assert.equal(detail.permissionLimited, true)
+  assert.match(detail.limitedReason, /DBA_SYS_PRIVS/)
+  assert.deepEqual(detail.available.server, [])
+})
+
+await check('可授予清单不含 SYSDBA（普通 DBA 授不了）', async () => {
+  const connection = fakeOracleConnection((sql) => {
+    if (/dba_sys_privs/i.test(sql)) return { rows: [{ PRIVILEGE: 'CREATE SESSION' }] }
+    if (/dba_role_privs/i.test(sql)) return { rows: [{ GRANTED_ROLE: 'DBA' }] }
+    if (/dba_tab_privs/i.test(sql)) return { rows: [] }
+    if (/session_privs/i.test(sql)) return { rows: [{ PRIVILEGE: 'GRANT ANY ROLE' }] }
+    if (/session_roles/i.test(sql)) return { rows: [{ ROLE: 'DBA' }] }
+    return { rows: [] }
+  })
+  const detail = await loadGrants(connection, 'APP')
+  assert.equal(detail.permissionLimited, false)
+  assert.ok(detail.available.server.includes('CONNECT'))
+  assert.ok(!detail.available.server.includes('SYSDBA'))
+})
+
+await check('部分执行失败时错误信息带出已执行条数', async () => {
+  const client = {
+    async execute(sql) {
+      if (/^GRANT/i.test(sql)) throw new Error('ORA-01924: role not granted or does not exist')
+      return { rows: [] }
+    },
+  }
+  await assert.rejects(
+    () =>
+      executeUserStatements(client, [
+        'CREATE USER "A" IDENTIFIED BY "p"',
+        'GRANT SYSDBA TO "A"',
+      ]),
+    (err) =>
+      /前 1 条语句已执行/.test(err.message) &&
+      err.executed.length === 1 &&
+      err.failedSql === 'GRANT SYSDBA TO "A"',
+  )
+})
 
 await check('buildDdl（create）生成 Oracle 建表语句，不连库', async () => {
   const statements = await getDriver('oracle').buildDdl({}, 'HR', {

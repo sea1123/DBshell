@@ -47,6 +47,24 @@ const FALLBACK_SCHEMA_PRIVILEGES = [
   'EVENT', 'TRIGGER', 'GRANT OPTION',
 ]
 
+/**
+ * SQL Server / Oracle / 达梦 的「角色 / 系统权限」清单。
+ * 新建用户时后端还没返回可授予清单，用这份兜底；
+ * 已有用户的清单以 getUserGrants 的 available.server 为准（权限不足时为空，界面会禁用勾选）。
+ */
+const ORACLE_SERVER_PRIVILEGES = [
+  'CONNECT', 'RESOURCE', 'DBA', 'CREATE SESSION', 'CREATE TABLE',
+  'CREATE VIEW', 'CREATE PROCEDURE', 'CREATE SEQUENCE', 'CREATE TRIGGER',
+]
+const MSSQL_SERVER_ROLES = [
+  'sysadmin', 'serveradmin', 'securityadmin', 'processadmin', 'setupadmin',
+  'bulkadmin', 'diskadmin', 'dbcreator', 'public',
+]
+const DAMENG_SERVER_PRIVILEGES = [
+  'DBA', 'RESOURCE', 'PUBLIC', 'CREATE SESSION', 'CREATE TABLE', 'CREATE VIEW',
+  'CREATE PROCEDURE', 'CREATE SEQUENCE', 'CREATE TRIGGER',
+]
+
 /** 表单状态（新建和编辑共用） */
 interface FormState {
   name: string
@@ -91,18 +109,34 @@ export function UserManager({ conn, onClose }: Props) {
   const isMysql = ['mysql', 'mariadb', 'tidb'].includes(conn.driver)
   /** SQL Server / Oracle / 达梦：用「角色 / 系统权限」模型，没有 host / 资源限制 / 库级勾选 */
   const isNative = !isMysql && !isPg
+  const isOracle = conn.driver === 'oracle'
+  const isMssql = conn.driver === 'mssql'
+  const isDameng = conn.driver === 'dameng'
+  const nativePrivilegeFallback = isOracle
+    ? ORACLE_SERVER_PRIVILEGES
+    : isMssql
+      ? MSSQL_SERVER_ROLES
+      : isDameng
+        ? DAMENG_SERVER_PRIVILEGES
+        : []
   const tabs = isMysql || isPg ? TABS : TABS.filter((item) => item.key !== 'advanced' && item.key !== 'schema')
 
   const [users, setUsers] = useState<DbUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** 用户列表是否因为权限不足而降级（Oracle：只能列出用户名） */
+  const [listLimited, setListLimited] = useState(false)
+  const [listLimitedReason, setListLimitedReason] = useState('')
 
   /** null = 只看列表；'new' = 新建；其他 = 正在编辑那个用户 */
   const [editing, setEditing] = useState<DbUser | 'new' | null>(null)
   const [tab, setTab] = useState<TabKey>('general')
   const [form, setForm] = useState<FormState>(() => emptyForm(isPg))
   const [grants, setGrants] = useState<UserGrants | null>(null)
+  /** 读不到目标用户的权限（不是网络错误）：禁用权限勾选，保存时也不提交权限 */
+  const [grantsLimited, setGrantsLimited] = useState(false)
+  const [grantsLimitedReason, setGrantsLimitedReason] = useState('')
   const [preview, setPreview] = useState<string[]>([])
   const [confirmDrop, setConfirmDrop] = useState<DbUser | null>(null)
   const [dropText, setDropText] = useState('')
@@ -118,6 +152,8 @@ export function UserManager({ conn, onClose }: Props) {
     try {
       const response = await api.listUsers(conn.id)
       setUsers(response.users)
+      setListLimited(Boolean(response.permissionLimited))
+      setListLimitedReason(response.limitedReason || '')
     } catch (err) {
       setError((err as ApiError).message)
     } finally {
@@ -136,6 +172,8 @@ export function UserManager({ conn, onClose }: Props) {
       setShowPassword(false)
       setTab('general')
       setError(null)
+      setGrantsLimited(false)
+      setGrantsLimitedReason('')
       setForm({
         name: user.name,
         host: user.host,
@@ -158,6 +196,8 @@ export function UserManager({ conn, onClose }: Props) {
       try {
         const detail = await api.getUserGrants(conn.id, user.name, user.host)
         setGrants(detail)
+        setGrantsLimited(Boolean(detail.permissionLimited))
+        setGrantsLimitedReason(detail.limitedReason || '')
         setForm((prev) => ({
           ...prev,
           serverPrivileges: detail.serverPrivileges,
@@ -178,6 +218,8 @@ export function UserManager({ conn, onClose }: Props) {
     setTab('general')
     setError(null)
     setGrants(null)
+    setGrantsLimited(false)
+    setGrantsLimitedReason('')
     setPreview([])
     setForm(emptyForm(isPg))
   }
@@ -209,10 +251,16 @@ export function UserManager({ conn, onClose }: Props) {
       // PG 的角色属性塞进 serverPrivileges（后端按属性名处理）
       serverPrivileges: isPg
         ? PG_ATTRS.filter((key) => form.roleAttrs[key])
-        : form.serverPrivileges,
+        : // 权限读不到时不提交权限，避免把空勾选当成「什么都没给」或者误点全选后提交无关权限
+          grantsLimited && editing !== 'new'
+          ? []
+          : // 已有但当前账号不能授予的权限（如 SYSDBA）不重复提交，否则每次保存都会 GRANT 失败
+            grants
+            ? form.serverPrivileges.filter((item) => grants.available.server.includes(item))
+            : form.serverPrivileges,
       schemaPrivileges: isMysql || isPg ? form.schemaPrivileges.filter((entry) => entry.database.trim()) : [],
     }
-  }, [editing, form, isMysql, isPg])
+  }, [editing, form, grants, grantsLimited, isMysql, isPg])
 
   /** 切到 SQL 预览页时现算一次，保证和保存时完全一致 */
   useEffect(() => {
@@ -291,13 +339,24 @@ export function UserManager({ conn, onClose }: Props) {
 
   /** 服务器权限勾选：已勾选的排前面，其余按字母序 */
   const serverPrivilegeOptions = useMemo(() => {
-    const all =
-      grants?.available.server || (isPg ? PG_ATTRS : FALLBACK_SERVER_PRIVILEGES)
+    // 有 grants 就以它为准——权限不足时 available.server 是空数组，不能再用通用清单兜底
+    const all = grants
+      ? grants.available.server
+      : isPg
+        ? PG_ATTRS
+        : isNative
+          ? nativePrivilegeFallback
+          : FALLBACK_SERVER_PRIVILEGES
     const checked = new Set(form.serverPrivileges)
     const first = [...checked].filter((item) => all.includes(item))
     const rest = all.filter((item) => !checked.has(item))
-    return [...new Set([...first, ...rest])]
-  }, [grants, form.serverPrivileges, isPg])
+    // 目标用户已有、但当前账号不能授予的权限（例如 SYSDBA）：显示出来但禁止勾选
+    const extra = [...checked].filter((item) => !all.includes(item))
+    return [...new Set([...first, ...rest, ...extra])]
+  }, [grants, form.serverPrivileges, isPg, isNative, nativePrivilegeFallback])
+
+  /** 当前账号能否授予某一项（null = 还没有权限详情，新建用户时按兜底清单全可勾） */
+  const grantableSet = useMemo(() => (grants ? new Set(grants.available.server) : null), [grants])
 
   const toggleServerPriv = (name: string) => {
     if (isPg) {
@@ -381,6 +440,13 @@ export function UserManager({ conn, onClose }: Props) {
           <div className="test-result err" style={{ marginBottom: 10 }}>
             <Icon name="warning" size={14} />
             <span>{error}</span>
+          </div>
+        ) : null}
+
+        {listLimited ? (
+          <div className="designer-hint" style={{ marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Icon name="info" size={13} />
+            <span>{listLimitedReason || '当前账号权限不足，只能列出用户名；账号状态与权限编辑不可用。'}</span>
           </div>
         ) : null}
 
@@ -681,42 +747,67 @@ export function UserManager({ conn, onClose }: Props) {
       ) : null}
 
       {tab === 'server' ? (
-        <div>
-          <div className="user-priv-head">
-            <span>
-              {isNative ? '角色 / 系统权限' : isPg ? '角色属性' : '服务器级权限（*.*）'} · 已选{' '}
-              {isPg ? Object.values(form.roleAttrs).filter(Boolean).length : form.serverPrivileges.length} 项
-            </span>
-            {!isPg ? (
-              <>
-                <button
-                  className="btn xs"
-                  onClick={() => patch({ serverPrivileges: [...(grants?.available.server || [])] })}
-                >
-                  全选
-                </button>
-                <button className="btn xs" onClick={() => patch({ serverPrivileges: [] })}>
-                  清空
-                </button>
-              </>
-            ) : null}
+        grantsLimited ? (
+          <div className="placeholder" style={{ padding: 24 }}>
+            <Icon name="info" size={18} />
+            <div style={{ marginTop: 8 }}>当前账号无法读取该用户的权限</div>
+            <div className="dim" style={{ fontSize: 11.5, marginTop: 6 }}>
+              {grantsLimitedReason || '需要 DBA 或 SELECT ANY DICTIONARY 权限。'}
+            </div>
+            <div className="dim" style={{ fontSize: 11.5, marginTop: 6 }}>
+              仍然可以修改密码、锁定状态等账号属性；保存时不会改动权限。
+            </div>
           </div>
-          <div className="priv-grid">
-            {(isPg ? PG_ATTRS : serverPrivilegeOptions).map((name) => (
-              <label className="checkbox" key={name}>
-                <input type="checkbox" checked={isCheckedServerPriv(name)} onChange={() => toggleServerPriv(name)} />
-                <span className="mono">{name}</span>
-              </label>
-            ))}
+        ) : (
+          <div>
+            <div className="user-priv-head">
+              <span>
+                {isNative ? '角色 / 系统权限' : isPg ? '角色属性' : '服务器级权限（*.*）'} · 已选{' '}
+                {isPg ? Object.values(form.roleAttrs).filter(Boolean).length : form.serverPrivileges.length} 项
+              </span>
+              {!isPg ? (
+                <>
+                  <button
+                    className="btn xs"
+                    onClick={() =>
+                      patch({
+                        serverPrivileges: [...(grants?.available.server ?? nativePrivilegeFallback)],
+                      })
+                    }
+                  >
+                    全选
+                  </button>
+                  <button className="btn xs" onClick={() => patch({ serverPrivileges: [] })}>
+                    清空
+                  </button>
+                </>
+              ) : null}
+            </div>
+            <div className="priv-grid">
+              {(isPg ? PG_ATTRS : serverPrivilegeOptions).map((name) => {
+                const locked = grantableSet ? !grantableSet.has(name) : false
+                return (
+                  <label className="checkbox" key={name} title={locked ? '当前账号不能授予该权限，仅显示已有状态' : undefined}>
+                    <input
+                      type="checkbox"
+                      checked={isCheckedServerPriv(name)}
+                      onChange={() => toggleServerPriv(name)}
+                      disabled={locked}
+                    />
+                    <span className="mono">{name}</span>
+                  </label>
+                )
+              })}
+            </div>
+            <div className="designer-hint" style={{ marginTop: 10 }}>
+              {isPg
+                ? 'PostgreSQL 没有全局权限位，这里对应角色属性；库级权限请在「库级权限」页签里配置。'
+                : isNative
+                  ? '保存时按勾选追加 GRANT / 角色（不会自动撤销已有权限）。灰色项是目标用户已有、但当前账号无权授予的权限，保存时不会重复提交。'
+                  : '保存时会先 REVOKE ALL，再按勾选重新 GRANT。GRANT OPTION 允许该用户把权限转授给别人。'}
+            </div>
           </div>
-          <div className="designer-hint" style={{ marginTop: 10 }}>
-            {isPg
-              ? 'PostgreSQL 没有全局权限位，这里对应角色属性；库级权限请在「库级权限」页签里配置。'
-              : isNative
-                ? '保存时按勾选追加 GRANT / 角色（不会自动撤销已有权限）；SQL Server 的权限名对应服务器角色。'
-                : '保存时会先 REVOKE ALL，再按勾选重新 GRANT。GRANT OPTION 允许该用户把权限转授给别人。'}
-          </div>
-        </div>
+        )
       ) : null}
 
       {tab === 'schema' && (isMysql || isPg) ? (

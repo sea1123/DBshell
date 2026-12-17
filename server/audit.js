@@ -74,8 +74,18 @@ export function addHistory(entry) {
   writeJson('sql-history.json', trimmed)
 }
 
-/** 按时间、类型、关键词筛选；默认倒序（最新在前） */
-export function queryHistory({ from, to, kinds, keyword, connectionId, limit = 500 } = {}) {
+/** 记录里出现过的数据库名（去重、排序），给筛选下拉用 */
+function collectDatabases(list) {
+  const names = new Set()
+  for (const item of list) {
+    const name = String(item?.database || '').trim()
+    if (name) names.add(name)
+  }
+  return [...names].sort((a, b) => a.localeCompare(b))
+}
+
+/** 按时间、类型、数据库、关键词筛选；默认倒序（最新在前） */
+export function queryHistory({ from, to, kinds, keyword, connectionId, database, limit = 500 } = {}) {
   let list = readJson('sql-history.json', [])
   if (from) list = list.filter((item) => item.at >= from)
   if (to) list = list.filter((item) => item.at <= to)
@@ -84,6 +94,8 @@ export function queryHistory({ from, to, kinds, keyword, connectionId, limit = 5
     list = list.filter((item) => wanted.has(item.kind))
   }
   if (connectionId) list = list.filter((item) => item.connectionId === connectionId)
+  // 下拉里的候选库来自当前时间/类型/连接范围内的所有记录（不受关键词/库筛选影响）
+  const databases = collectDatabases(list)
   if (keyword) {
     const needle = String(keyword).toLowerCase()
     list = list.filter(
@@ -92,8 +104,9 @@ export function queryHistory({ from, to, kinds, keyword, connectionId, limit = 5
         String(item.database || '').toLowerCase().includes(needle),
     )
   }
+  if (database) list = list.filter((item) => item.database === database)
   list = [...list].reverse()
-  return { total: list.length, items: list.slice(0, Math.min(Math.max(limit, 1), 3000)) }
+  return { total: list.length, items: list.slice(0, Math.min(Math.max(limit, 1), 3000)), databases }
 }
 
 export function deleteHistory(ids) {
@@ -131,7 +144,7 @@ export function queryAudit({ from, to, ops, keyword, connectionId, database, lim
     list = list.filter((item) => wanted.has(item.op))
   }
   if (connectionId) list = list.filter((item) => item.connectionId === connectionId)
-  if (database) list = list.filter((item) => item.database === database)
+  const databases = collectDatabases(list)
   if (keyword) {
     const needle = String(keyword).toLowerCase()
     list = list.filter(
@@ -141,8 +154,9 @@ export function queryAudit({ from, to, ops, keyword, connectionId, database, lim
         JSON.stringify(item.detail || '').toLowerCase().includes(needle),
     )
   }
+  if (database) list = list.filter((item) => item.database === database)
   list = [...list].reverse()
-  return { total: list.length, items: list.slice(0, Math.min(Math.max(limit, 1), 5000)) }
+  return { total: list.length, items: list.slice(0, Math.min(Math.max(limit, 1), 5000)), databases }
 }
 
 export function clearAudit() {

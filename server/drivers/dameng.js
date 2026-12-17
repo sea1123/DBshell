@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { DATA_DIR } from '../config.js'
 import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
+import { runStatementsInTransaction } from '../sql/transaction.js'
 import { badRequest, buildInsertColumns, buildWhere, requireKey, sameValue } from '../sql/row-edit.js'
 import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
 import { CAPABILITY, moduleInstall, networkForm } from './meta.js'
@@ -35,7 +36,7 @@ export const meta = {
     databaseLabel: '模式（可选）',
     databasePlaceholder: '留空则用登录用户同名模式',
   }),
-  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.USERS, CAPABILITY.EXPORT],
+  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.ROLLBACK, CAPABILITY.USERS, CAPABILITY.EXPORT],
   install: {
     ...moduleInstall(
       'dmdb',
@@ -697,6 +698,14 @@ async function runStatement(client, sql, { rowLimit = 0, target, database } = {}
   }
 }
 
+/**
+ * 在一个事务里顺序执行一组回滚语句；任何一条失败就整体回滚。
+ * 达梦的 withClient 同样把 BEGIN / COMMIT / ROLLBACK 映射到 connection。
+ */
+async function runTransaction(conn, database, statements) {
+  return withClient(conn, database, (client) => runStatementsInTransaction(client, statements, { label: '回滚' }))
+}
+
 async function streamRows(conn, database, sql, { onFields, onBatch, limit = 0 } = {}) {
   const statement = await withClient(conn, database, (client) => runStatement(client, sql))
   if (statement.kind !== 'rows') {
@@ -1159,6 +1168,7 @@ export function createDriver() {
     listTriggers,
     withClient,
     runStatement,
+    runTransaction,
     streamRows,
     clearCaches,
     updateRow,
@@ -1176,6 +1186,8 @@ export function createDriver() {
     slowQueries,
     locks,
     killSession,
+    rollbackInfo,
+    rollbackPreview,
     listUsers,
     getUserGrants,
     buildUserSql,
@@ -1227,6 +1239,17 @@ async function explain(conn, database, sql) {
 async function slowQueries(conn, database) {
   return withClient(conn, database, async (client) => {
     try {
+      const raw = String(database || '').trim()
+      const wanted = raw ? ownerOf(conn, raw) : ''
+      const schemaBySession = new Map()
+      try {
+        const sessionResult = await client.execute('SELECT SESS_ID, CURR_SCH FROM V$SESSIONS', {})
+        for (const row of sessionResult.rows || []) {
+          schemaBySession.set(String(row.SESS_ID), String(row.CURR_SCH || '').toUpperCase())
+        }
+      } catch {
+        /* 读不到会话模式时仍可展示慢 SQL，只是没法按库筛选 */
+      }
       const result = await client.execute(
         `SELECT * FROM (
            SELECT SESS_ID, SQL_ID, SQL_TEXT, EXEC_TIME, FINISH_TIME, N_RUNS
@@ -1235,17 +1258,20 @@ async function slowQueries(conn, database) {
          ) WHERE ROWNUM <= 200`,
         {},
       )
-      const items = (result.rows || []).map((row) => ({
+      const allItems = (result.rows || []).map((row) => ({
         startTime: row.FINISH_TIME ? String(row.FINISH_TIME) : null,
         queryTime: Number(row.EXEC_TIME || 0) / 1000,
         lockTime: 0,
         rowsSent: 0,
         rowsExamined: 0,
-        database: '',
+        database: schemaBySession.get(String(row.SESS_ID)) || '',
         sql: String(row.SQL_TEXT || '').trim(),
         executions: Number(row.N_RUNS || 0),
         sqlId: row.SQL_ID ? String(row.SQL_ID) : '',
       }))
+      const items = wanted && schemaBySession.size
+        ? allItems.filter((item) => item.database === wanted)
+        : allItems
       return {
         available: true,
         items,
@@ -1331,6 +1357,16 @@ async function locks(conn, database) {
       notes.push(`读不到锁等待（${err.message}）`)
     }
 
+    const raw = String(database || '').trim()
+    const wanted = raw ? ownerOf(conn, raw) : ''
+    if (wanted) {
+      const visible = new Set(
+        sessions.filter((session) => String(session.database || '').toUpperCase() === wanted).map((session) => session.id),
+      )
+      transactions = transactions.filter((trx) => visible.has(trx.sessionId))
+      sessions = sessions.filter((session) => visible.has(session.id))
+    }
+
     return {
       available: true,
       notes,
@@ -1363,30 +1399,38 @@ async function listUsers(conn) {
   const connection = await pool.getConnection()
   try {
     let rows
+    let limited = false
     try {
       rows = await objectQuery(
         connection,
         `SELECT username, account_status, default_tablespace FROM dba_users ORDER BY username`,
       )
     } catch {
+      limited = true
       rows = await objectQuery(connection, `SELECT username FROM all_users ORDER BY username`)
     }
-    return rows.map((row) => {
-      const status = String(row.ACCOUNT_STATUS || '')
-      const name = String(row.USERNAME || '')
-      return {
-        name,
-        host: '',
-        plugin: row.DEFAULT_TABLESPACE ? String(row.DEFAULT_TABLESPACE) : '',
-        locked: /LOCKED/i.test(status),
-        expired: /EXPIRED/i.test(status),
-        hasPassword: true,
-        superUser: name === 'SYSDBA',
-        sslType: '',
-        limits: {},
-        globalPrivs: {},
-      }
-    })
+    return {
+      users: rows.map((row) => {
+        const status = String(row.ACCOUNT_STATUS || '')
+        const name = String(row.USERNAME || '')
+        return {
+          name,
+          host: '',
+          plugin: row.DEFAULT_TABLESPACE ? String(row.DEFAULT_TABLESPACE) : '',
+          locked: /LOCKED/i.test(status),
+          expired: /EXPIRED/i.test(status),
+          hasPassword: true,
+          superUser: name === 'SYSDBA',
+          sslType: '',
+          limits: {},
+          globalPrivs: {},
+        }
+      }),
+      permissionLimited: limited,
+      limitedReason: limited
+        ? '当前账号没有读取 DBA_USERS 的权限，只能列出用户名；账号状态与权限编辑不可用。'
+        : '',
+    }
   } finally {
     await connection.close()
   }
@@ -1400,6 +1444,7 @@ async function getUserGrants(conn, { name }) {
   try {
     let sysPrivs = []
     let roles = []
+    let limited = false
     try {
       sysPrivs = await objectQuery(
         connection,
@@ -1414,6 +1459,7 @@ async function getUserGrants(conn, { name }) {
     } catch {
       sysPrivs = []
       roles = []
+      limited = true
     }
     const serverPrivileges = [
       ...sysPrivs.map((row) => String(row.PRIVILEGE)),
@@ -1425,12 +1471,18 @@ async function getUserGrants(conn, { name }) {
       serverPrivileges,
       schemaPrivileges: [],
       available: {
-        server: [
-          'DBA', 'RESOURCE', 'PUBLIC', 'CREATE SESSION', 'CREATE TABLE', 'CREATE VIEW',
-          'CREATE PROCEDURE', 'CREATE SEQUENCE', 'CREATE TRIGGER',
-        ],
+        server: limited
+          ? []
+          : [
+              'DBA', 'RESOURCE', 'PUBLIC', 'CREATE SESSION', 'CREATE TABLE', 'CREATE VIEW',
+              'CREATE PROCEDURE', 'CREATE SEQUENCE', 'CREATE TRIGGER',
+            ],
         schema: [],
       },
+      permissionLimited: limited,
+      limitedReason: limited
+        ? '当前账号没有读取 DBA_SYS_PRIVS / DBA_ROLE_PRIVS 的权限，无法查看该用户的权限。'
+        : '',
       grants: serverPrivileges.map((item) => `-- ${item}`),
     }
   } finally {
@@ -1493,5 +1545,438 @@ async function dropUser(conn, { name, confirmName }) {
   return withClient(conn, null, async (client) => {
     await client.execute(`DROP USER ${quoteIdent(target)}`, {})
     return { ok: true, name: target }
+  })
+}
+
+/* ---------------- 自动回滚：闪回事务 / LogMiner ---------------- */
+
+/** 从对象里按多个候选列名取值（DM 的视图列名大小写 / 版本略有差异） */
+function pickColumn(row, names) {
+  if (!row) return undefined
+  for (const name of names) {
+    if (row[name] !== undefined && row[name] !== null) return row[name]
+    const key = Object.keys(row).find((item) => item.toUpperCase() === name.toUpperCase())
+    if (key !== undefined && row[key] !== null) return row[key]
+  }
+  return undefined
+}
+
+/** DM 的 OPERATION 可能是 I/U/D，也可能是 INSERT/UPDATE/DELETE */
+function dmUndoOp(operation) {
+  const value = String(operation || '').trim().toUpperCase()
+  if (value === 'I' || value === 'INSERT' || value === '1') return 'delete'
+  if (value === 'D' || value === 'DELETE' || value === '2') return 'insert'
+  if (value === 'U' || value === 'UPDATE' || value === '3') return 'update'
+  return ''
+}
+
+function toIsoLike(value) {
+  if (value == null) return null
+  if (value instanceof Date) return value.toISOString()
+  return String(value)
+}
+
+async function readDmParams(client) {
+  const params = {}
+  try {
+    const result = await client.execute(
+      `SELECT PARA_NAME, PARA_VALUE
+         FROM V$DM_INI
+        WHERE PARA_NAME IN ('ENABLE_FLASHBACK','ARCH_INI','RLOG_APPEND_LOGIC','UNDO_RETENTION')`,
+      {},
+    )
+    for (const row of result.rows || []) {
+      const name = String(pickColumn(row, ['PARA_NAME', 'NAME']) || '').toUpperCase()
+      if (name) params[name] = String(pickColumn(row, ['PARA_VALUE', 'VALUE']) ?? '')
+    }
+  } catch {
+    /* 没有 V$DM_INI 权限 / 视图不存在时逐项兜底 */
+  }
+  for (const name of ['ENABLE_FLASHBACK', 'ARCH_INI', 'RLOG_APPEND_LOGIC', 'UNDO_RETENTION']) {
+    if (params[name] !== undefined) continue
+    try {
+      const result = await client.execute(
+        `SELECT SF_GET_PARA_VALUE(1, '${name}') AS V FROM DUAL`,
+        {},
+      )
+      const value = pickColumn(result.rows?.[0], ['V'])
+      if (value !== undefined) params[name] = String(value)
+    } catch {
+      /* 单个参数读不到就留空 */
+    }
+  }
+  return params
+}
+
+/**
+ * 收集达梦的回滚能力。
+ *
+ * 两条路：
+ *  1. 闪回事务查询 V$FLASHBACK_TRX_INFO.UNDO_SQL（需要 ENABLE_FLASHBACK=1，零配置、依赖 UNDO 保留期）；
+ *  2. 日志挖掘 DBMS_LOGMNR（需要归档 + RLOG_APPEND_LOGIC=2，窗口更长）。
+ * 默认优先闪回，闪回不可用时才提示 LogMiner 的开通步骤。
+ */
+export async function collectDmRollbackInfo(client, conn) {
+  const params = await readDmParams(client)
+  const flashbackEnabled = String(params.ENABLE_FLASHBACK ?? '') === '1'
+  const archiveEnabled = String(params.ARCH_INI ?? '') === '1'
+  const appendLogic = String(params.RLOG_APPEND_LOGIC ?? '')
+  const undoRetention = Number(params.UNDO_RETENTION) || 0
+
+  let flashbackView = false
+  let flashbackError = ''
+  try {
+    await client.execute('SELECT COUNT(*) AS N FROM V$FLASHBACK_TRX_INFO WHERE ROWNUM <= 1', {})
+    flashbackView = true
+  } catch (err) {
+    flashbackError = String(err?.message || err)
+  }
+
+  const config = {
+    enableFlashback: params.ENABLE_FLASHBACK ?? '',
+    archive: params.ARCH_INI ?? '',
+    appendingLogic: appendLogic,
+    undoRetention: String(undoRetention),
+    flashbackView,
+  }
+  const warnings = []
+  if (undoRetention && undoRetention < 300) {
+    warnings.push(`UNDO_RETENTION 只有 ${undoRetention} 秒，能回滚的时间窗很短；可在 dm.ini 调大后重启。`)
+  }
+  if (flashbackError && flashbackView === false) {
+    warnings.push(`V$FLASHBACK_TRX_INFO 不可读：${flashbackError}`)
+  }
+
+  const setupSql = [
+    '# 在 dm.ini 中修改后重启达梦实例',
+    'ENABLE_FLASHBACK=1',
+    'UNDO_RETENTION=900',
+    '',
+    '# 需要更长回滚窗口时（归档 + 逻辑追加）',
+    'ARCH_INI=1',
+    'RLOG_APPEND_LOGIC=2',
+  ].join('\n')
+
+  if (flashbackEnabled && flashbackView) {
+    return {
+      available: true,
+      source: 'flashback',
+      label: '达梦闪回事务',
+      config,
+      warnings,
+      defaults: { minutes: Math.max(1, Math.min(10, Math.floor(undoRetention / 60) || 1)) },
+      notes: [
+        '读取 V$FLASHBACK_TRX_INFO 的 UNDO_SQL：每条记录对应一次已提交行变更。',
+        `依赖 UNDO 保留时间（当前 ${undoRetention || '未知'} 秒）：太久之前的变更会被回收。`,
+        'Mpp / 部分特殊表不支持闪回，会跳过并提示。',
+      ],
+      setupSql,
+    }
+  }
+
+  if (archiveEnabled && appendLogic === '2') {
+    return {
+      available: true,
+      source: 'logminer',
+      label: '达梦 LogMiner',
+      config,
+      warnings,
+      defaults: { minutes: 10 },
+      notes: [
+        '读取 V$LOGMNR_CONTENTS 的 SQL_UNDO；需要归档日志和 RLOG_APPEND_LOGIC=2。',
+        '每条 SQL_UNDO 按 SCN 倒序执行，整体包在一个事务里。',
+      ],
+      setupSql,
+    }
+  }
+
+  const missing = []
+  if (!flashbackEnabled) missing.push('ENABLE_FLASHBACK=0（闪回未开启）')
+  if (flashbackView === false) missing.push('V$FLASHBACK_TRX_INFO 不可读')
+  if (!archiveEnabled) missing.push('ARCH_INI=0（未开归档）')
+  if (appendLogic !== '2') missing.push(`RLOG_APPEND_LOGIC=${appendLogic || '未知'}（需要 2 才能生成完整 UNDO）`)
+  return {
+    available: false,
+    source: 'none',
+    label: '达梦',
+    reason: `达梦实例当前没有可用的回滚来源：${missing.join('；')}`,
+    hint:
+      '优先在 dm.ini 设置 ENABLE_FLASHBACK=1 并重启（零配置、依赖 UNDO 保留期）；' +
+      '需要更长窗口时再开归档并设置 RLOG_APPEND_LOGIC=2 用 LogMiner。',
+    setupSql,
+    config,
+    warnings,
+  }
+}
+
+export async function rollbackInfo(conn, database) {
+  return withClient(conn, database, (client) => collectDmRollbackInfo(client, conn))
+}
+
+/** 把 V$FLASHBACK_TRX_INFO 的行整理成逆向语句 */
+export function planDmFlashbackRows(rows, { owner, tables = [] } = {}) {
+  const wanted = new Set(tables.map((item) => String(item).trim().toUpperCase()).filter(Boolean))
+  const warnings = []
+  const statements = []
+  let skipped = 0
+  for (const row of rows || []) {
+    const table = String(pickColumn(row, ['TABLE_NAME']) || '')
+    const rowOwner = String(pickColumn(row, ['TABLE_OWNER', 'OWNER', 'SCHEMA_NAME']) || '')
+    if (owner && rowOwner && rowOwner.toUpperCase() !== owner.toUpperCase()) continue
+    if (wanted.size && !wanted.has(table.toUpperCase())) continue
+    const sql = String(pickColumn(row, ['UNDO_SQL']) || '').trim().replace(/;\s*$/, '')
+    const op = dmUndoOp(pickColumn(row, ['OPERATION', 'OP']))
+    const when = toIsoLike(pickColumn(row, ['COMMIT_TIMESTAMP', 'TIMESTAMP', 'COMMIT_TIME']))
+    if (!sql || !op) {
+      skipped += 1
+      continue
+    }
+    statements.push({
+      op,
+      sql,
+      table,
+      database: rowOwner,
+      when: when || null,
+      transactionId: String(pickColumn(row, ['START_TRXID', 'XID', 'TRXID']) ?? ''),
+    })
+  }
+  if (skipped) warnings.push(`${skipped} 条闪回记录没有 UNDO_SQL（或操作类型不受支持），已跳过。`)
+  return { statements, warnings }
+}
+
+/** 把 V$LOGMNR_CONTENTS 的行整理成逆向语句（含 CSF 续行拼接） */
+export function planDmLogminerRows(rows, { owner, tables = [] } = {}) {
+  const wanted = new Set(tables.map((item) => String(item).trim().toUpperCase()).filter(Boolean))
+  const warnings = []
+  const assembled = []
+  let current = null
+  let binaryRows = 0
+
+  for (const row of rows || []) {
+    const csf = Number(pickColumn(row, ['CSF'])) === 1
+    const redo = String(pickColumn(row, ['SQL_REDO']) || '')
+    const undo = String(pickColumn(row, ['SQL_UNDO']) || '')
+    if (csf) {
+      if (current) {
+        current.redo += redo
+        current.undo += undo
+      } else {
+        binaryRows += 1
+      }
+      continue
+    }
+    current = {
+      scn: Number(pickColumn(row, ['SCN', 'COMMIT_SCN'])) || 0,
+      when: toIsoLike(pickColumn(row, ['TIMESTAMP', 'COMMIT_TIMESTAMP'])),
+      operation: pickColumn(row, ['OPERATION', 'OPERATION_CODE']),
+      owner: String(pickColumn(row, ['SEG_OWNER', 'OWNER']) || ''),
+      table: String(pickColumn(row, ['TABLE_NAME', 'SEG_NAME']) || ''),
+      rowId: String(pickColumn(row, ['ROW_ID']) || ''),
+      undo,
+      redo,
+    }
+    assembled.push(current)
+  }
+
+  const statements = []
+  let unsupported = 0
+  for (let index = assembled.length - 1; index >= 0; index -= 1) {
+    const event = assembled[index]
+    if (wanted.size && !wanted.has(event.table.toUpperCase())) continue
+    if (owner && event.owner && event.owner.toUpperCase() !== owner.toUpperCase()) continue
+    const sql = String(event.undo || '').trim().replace(/;\s*$/, '')
+    const op = dmUndoOp(event.operation)
+    if (!sql || !op || /^Unsupported\b/i.test(sql) || /No SQL_UNDO/i.test(sql)) {
+      unsupported += 1
+      continue
+    }
+    statements.push({
+      op,
+      sql,
+      table: event.table,
+      database: event.owner,
+      when: event.when || null,
+      scn: event.scn,
+      rowId: event.rowId || undefined,
+    })
+  }
+  if (unsupported) warnings.push(`${unsupported} 条日志变更没有可用的 SQL_UNDO，已跳过。`)
+  if (binaryRows) warnings.push(`${binaryRows} 条 SQL 片段没有前导行（CSF 续行），已跳过。`)
+  return { statements, warnings }
+}
+
+async function readDmArchivedLogs(client) {
+  try {
+    const result = await client.execute(
+      `SELECT NAME, SEQUENCE#, FIRST_TIME, NEXT_TIME
+         FROM V$ARCHIVED_LOG
+        WHERE NAME IS NOT NULL
+        ORDER BY SEQUENCE#`,
+      {},
+    )
+    return (result.rows || []).map((row) => ({
+      name: String(pickColumn(row, ['NAME']) || ''),
+      sequence: Number(pickColumn(row, ['SEQUENCE#', 'SEQUENCE']) || 0),
+      firstTime: toIsoLike(pickColumn(row, ['FIRST_TIME'])),
+      nextTime: toIsoLike(pickColumn(row, ['NEXT_TIME'])),
+    }))
+  } catch {
+    return []
+  }
+}
+
+/** 自动回滚预览 */
+export async function rollbackPreview(conn, database, { startTime, stopTime, tables = [] } = {}) {
+  const start = startTime ? new Date(startTime) : new Date(Date.now() - 10 * 60 * 1000)
+  const stop = stopTime ? new Date(stopTime) : new Date()
+  if (Number.isNaN(start.getTime()) || Number.isNaN(stop.getTime())) {
+    throw badRequest('回滚时间窗不合法')
+  }
+  if (start >= stop) throw badRequest('开始时间必须早于结束时间')
+  const owner = ownerOf(conn, database)
+
+  return withClient(conn, database, async (client) => {
+    const info = await collectDmRollbackInfo(client, conn)
+    if (!info.available) return info
+
+    const warnings = [...(info.warnings || [])]
+    if (info.source === 'flashback') {
+      let result
+      try {
+        result = await client.execute(
+          `SELECT * FROM V$FLASHBACK_TRX_INFO
+            WHERE COMMIT_TIMESTAMP >= :p_start AND COMMIT_TIMESTAMP <= :p_stop
+            ORDER BY COMMIT_TIMESTAMP DESC`,
+          { p_start: start, p_stop: stop },
+        )
+      } catch {
+        // 不同版本的列名/过滤条件可能不同：退回全量再在 JS 里过滤
+        try {
+          result = await client.execute('SELECT * FROM V$FLASHBACK_TRX_INFO WHERE ROWNUM <= 5001', {})
+        } catch (err) {
+          return {
+            ...info,
+            available: false,
+            reason: `读取 V$FLASHBACK_TRX_INFO 失败：${err?.message || err}`,
+            hint: '确认 ENABLE_FLASHBACK=1，并且当前账号能查询动态视图。',
+            warnings,
+          }
+        }
+      }
+      let rows = result.rows || []
+      // 兜底：数据库端没过滤条件时在本地按时间窗过滤
+      rows = rows.filter((row) => {
+        const when = toIsoLike(pickColumn(row, ['COMMIT_TIMESTAMP', 'TIMESTAMP', 'COMMIT_TIME']))
+        if (!when) return true
+        const time = new Date(when).getTime()
+        if (Number.isNaN(time)) return true
+        return time >= start.getTime() && time <= stop.getTime()
+      })
+      if (rows.length > 5000) {
+        rows = rows.slice(0, 5000)
+        warnings.push('时间窗内的闪回记录超过 5000 条，只生成前 5000 条。')
+      }
+      const planned = planDmFlashbackRows(rows, { owner, tables })
+      warnings.push(...planned.warnings)
+      return {
+        ...info,
+        available: true,
+        statements: planned.statements,
+        summary: { events: rows.length, statements: planned.statements.length },
+        range: { start: start.toISOString(), stop: stop.toISOString() },
+        warnings: [...new Set(warnings)],
+        message: planned.statements.length ? undefined : '该时间范围内没有可回滚的行变更',
+      }
+    }
+
+    // LogMiner 路径
+    const logs = (await readDmArchivedLogs(client)).filter((log) => log.name)
+    if (!logs.length) {
+      return {
+        ...info,
+        available: false,
+        reason: '没有可挖的归档日志',
+        hint: '在 dm.ini 开启 ARCH_INI=1 并配置 dmarch.ini，重启后再试。',
+        warnings,
+      }
+    }
+    try {
+      for (const log of logs) {
+        try {
+          await client.execute(
+            'BEGIN DBMS_LOGMNR.ADD_LOGFILE(LOGFILENAME => :p_path); END;',
+            { p_path: log.name },
+          )
+        } catch (err) {
+          warnings.push(`添加归档日志 ${log.name} 失败：${err?.message || err}`)
+        }
+      }
+      try {
+        await client.execute(
+          `BEGIN
+             DBMS_LOGMNR.START_LOGMNR(
+               STARTTIME => TO_DATE(:p_start, 'YYYY-MM-DD HH24:MI:SS'),
+               ENDTIME   => TO_DATE(:p_stop, 'YYYY-MM-DD HH24:MI:SS'),
+               OPTIONS   => 2130
+             );
+           END;`,
+          {
+            p_start: start.toISOString().replace('T', ' ').slice(0, 19),
+            p_stop: stop.toISOString().replace('T', ' ').slice(0, 19),
+          },
+        )
+      } catch (err) {
+        return {
+          ...info,
+          available: false,
+          reason: `启动达梦 LogMiner 失败：${err?.message || err}`,
+          hint: '确认已开归档、RLOG_APPEND_LOGIC=2，并且当前账号有 DBA 权限。',
+          warnings,
+        }
+      }
+      let rows = []
+      try {
+        const result = await client.execute(
+          `SELECT * FROM (
+             SELECT SCN, COMMIT_SCN, TIMESTAMP, XID, OPERATION, OPERATION_CODE,
+                    SEG_OWNER, TABLE_NAME, ROW_ID, SQL_REDO, SQL_UNDO, SSN, CSF, ROLL_BACK
+               FROM V$LOGMNR_CONTENTS
+              WHERE OPERATION_CODE IN (1, 2, 3) AND ROLL_BACK = 0
+              ORDER BY SCN, SSN
+           ) WHERE ROWNUM <= 5001`,
+          {},
+        )
+        rows = result.rows || []
+      } catch (err) {
+        return {
+          ...info,
+          available: false,
+          reason: `读取 V$LOGMNR_CONTENTS 失败：${err?.message || err}`,
+          hint: '确认 DBMS_LOGMNR 包存在、当前账号有 DBA 权限，并且归档日志覆盖了时间窗。',
+          warnings,
+        }
+      }
+      if (rows.length > 5000) {
+        rows = rows.slice(0, 5000)
+        warnings.push('时间窗内的日志变更超过 5000 条，只生成前 5000 条。')
+      }
+      const planned = planDmLogminerRows(rows, { owner, tables })
+      warnings.push(...planned.warnings)
+      return {
+        ...info,
+        available: true,
+        statements: planned.statements,
+        summary: { events: rows.length, statements: planned.statements.length },
+        range: { start: start.toISOString(), stop: stop.toISOString() },
+        warnings: [...new Set(warnings)],
+        message: planned.statements.length ? undefined : '该时间范围内没有可回滚的行变更',
+      }
+    } finally {
+      try {
+        await client.execute('BEGIN DBMS_LOGMNR.END_LOGMNR; END;', {})
+      } catch {
+        /* 忽略：没有活动会话时会报错 */
+      }
+    }
   })
 }

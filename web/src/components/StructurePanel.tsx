@@ -5,6 +5,13 @@ import { Icon } from './Icon'
 import { useToast } from './Toast'
 import { ColumnEditor } from './ColumnEditor'
 import { useColumnResize } from '../useColumnResize'
+import {
+  readViewAnnotation,
+  loadViewAnnotations,
+  viewAnnotationKey,
+  VIEW_ANNOTATIONS_EVENT,
+  writeViewAnnotation,
+} from '../view-annotations'
 
 /** 「列」表格的默认列宽（用户拖动后会被记住覆盖） */
 const COLUMN_HEADERS = [
@@ -17,6 +24,7 @@ const COLUMN_HEADERS = [
   { key: 'extra', label: '额外', width: 140 },
   { key: 'comment', label: '注释', width: 200 },
 ]
+const VIEW_NOTE_COLUMN_WIDTH = 220
 
 interface Props {
   connectionId: string
@@ -52,10 +60,89 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
   const {
     resolved: columnWidth,
     startResize: startColumnResize,
-  } = useColumnResize(COLUMN_HEADERS.length, (index) => COLUMN_HEADERS[index].width, { min: 44, max: 600 })
+  } = useColumnResize(
+    COLUMN_HEADERS.length + 1,
+    (index) => (index < COLUMN_HEADERS.length ? COLUMN_HEADERS[index].width : VIEW_NOTE_COLUMN_WIDTH),
+    { min: 44, max: 600 },
+  )
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [showDdl, setShowDdl] = useState(false)
+  const annotationKey = viewAnnotationKey(connectionId, database, schema, table)
+  const [viewAnnotation, setViewAnnotation] = useState(() => readViewAnnotation(annotationKey))
+  const columnHeightKey = `dbshell.structure-columns-height.v1:${connectionId}:${database}:${schema}:${table}`
+  const [columnsHeight, setColumnsHeight] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(columnHeightKey))
+      return Number.isFinite(saved) && saved >= 120 ? Math.min(saved, 4000) : null
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    if (!detail) return
+    let saved: number | null = null
+    try {
+      const value = Number(localStorage.getItem(columnHeightKey))
+      if (Number.isFinite(value) && value >= 120) saved = Math.min(value, 4000)
+    } catch {
+      /* 存储不可用时使用自动高度 */
+    }
+    setColumnsHeight(saved)
+  }, [columnHeightKey, detail])
+
+  useEffect(() => {
+    let cancelled = false
+    setViewAnnotation(readViewAnnotation(annotationKey))
+    void loadViewAnnotations().then(() => {
+      if (!cancelled) setViewAnnotation(readViewAnnotation(annotationKey))
+    })
+    const sync = () => setViewAnnotation(readViewAnnotation(annotationKey))
+    window.addEventListener(VIEW_ANNOTATIONS_EVENT, sync)
+    return () => {
+      cancelled = true
+      window.removeEventListener(VIEW_ANNOTATIONS_EVENT, sync)
+    }
+  }, [annotationKey])
+
+  const updateViewAlias = (alias: string) => {
+    setViewAnnotation(writeViewAnnotation(annotationKey, { alias }))
+  }
+
+  const updateViewColumnAnnotation = (column: string, value: string) => {
+    const columns = { ...(viewAnnotation.columns ?? {}) }
+    if (value) columns[column] = value
+    else delete columns[column]
+    setViewAnnotation(writeViewAnnotation(annotationKey, { columns }))
+  }
+
+  const startColumnsResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const startY = event.clientY
+    const wrap = event.currentTarget.closest('.panel-section')?.querySelector('.struct-columns-wrap')
+    const startHeight = columnsHeight ?? wrap?.getBoundingClientRect().height ?? 360
+    const onMove = (moveEvent: PointerEvent) => {
+      const nextHeight = Math.max(120, Math.min(4000, startHeight + moveEvent.clientY - startY))
+      setColumnsHeight(nextHeight)
+      try {
+        localStorage.setItem(columnHeightKey, String(nextHeight))
+      } catch {
+        /* 本次会话内仍可调整 */
+      }
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+    document.body.style.cursor = 'row-resize'
+    document.body.style.userSelect = 'none'
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
 
   /** 重新拉一次结构；改完列之后调用 */
   const reload = useCallback(async () => {
@@ -118,6 +205,7 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
   const rows: Array<[string, string | undefined]> = [
     ['表名', `${detail.schema}.${detail.name}`],
     ['类型', detail.type === 'view' ? '视图' : '基础表'],
+    ...(detail.type === 'view' ? [['视图注释名', viewAnnotation.alias] as [string, string | undefined]] : []),
     ['描述', info.comment],
     ['引擎', info.engine],
     ['字符集', info.charset],
@@ -139,13 +227,23 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
         </div>
         <div className="kv-grid">
           {rows
-            .filter(([, value]) => value != null && value !== '')
+            .filter(([label, value]) => label === '视图注释名' || (value != null && value !== ''))
             .map(([label, value]) => (
               <div className="kv" key={label}>
                 <span className="kv-label">{label}</span>
-                <span className="kv-value" title={value}>
-                  {value}
-                </span>
+                {label === '视图注释名' ? (
+                  <input
+                    className="kv-private-input"
+                    value={viewAnnotation.alias ?? ''}
+                    onChange={(event) => updateViewAlias(event.target.value)}
+                    placeholder="仅自己可见"
+                    aria-label="私有视图注释名"
+                    title="只保存在本机，不会写入数据库视图"
+                    data-action="view-private-alias"
+                  />
+                ) : (
+                  <span className="kv-value" title={value}>{value}</span>
+                )}
               </div>
             ))}
         </div>
@@ -156,15 +254,23 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
           <Icon name="columns" size={13} />
           列 <span className="panel-count">{detail.columns.length}</span>
         </div>
-        <div className="struct-table-wrap">
+        <div
+          className="struct-table-wrap struct-columns-wrap"
+          style={columnsHeight == null ? undefined : { height: columnsHeight }}
+        >
           <table
             className="struct-table fixed"
-            style={{ width: COLUMN_HEADERS.reduce((sum, _, index) => sum + columnWidth(index), 0) }}
+            style={{
+              width:
+                COLUMN_HEADERS.reduce((sum, _, index) => sum + columnWidth(index), 0) +
+                (detail.type === 'view' ? columnWidth(COLUMN_HEADERS.length) : 0),
+            }}
           >
             <colgroup>
               {COLUMN_HEADERS.map((header, index) => (
                 <col key={header.key} style={{ width: columnWidth(index) }} />
               ))}
+              {detail.type === 'view' ? <col style={{ width: columnWidth(COLUMN_HEADERS.length) }} /> : null}
             </colgroup>
             <thead>
               <tr>
@@ -179,6 +285,17 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
                     />
                   </th>
                 ))}
+                {detail.type === 'view' ? (
+                  <th>
+                    私有注释 <span className="struct-private-note-hint">仅自己可见</span>
+                    <span
+                      className="col-resizer"
+                      title="拖动调整列宽"
+                      onMouseDown={(event) => startColumnResize(COLUMN_HEADERS.length, event)}
+                      data-col-resizer={COLUMN_HEADERS.length}
+                    />
+                  </th>
+                ) : null}
               </tr>
             </thead>
             <tbody>
@@ -198,11 +315,43 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
                   <td className="mono dim">{column.default ?? ''}</td>
                   <td className="dim">{column.extra || ''}</td>
                   <td className="dim">{column.comment || ''}</td>
+                  {detail.type === 'view' ? (
+                    <td>
+                      <input
+                        className="struct-private-note-input"
+                        value={viewAnnotation.columns?.[column.name] ?? ''}
+                        onChange={(event) => updateViewColumnAnnotation(column.name, event.target.value)}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onClick={(event) => event.stopPropagation()}
+                        placeholder="添加自己的注释"
+                        aria-label={`${column.name} 的私有注释`}
+                        title="只保存在本机，不会写入数据库视图"
+                        data-view-column-note={column.name}
+                      />
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        <div
+          className="struct-height-resizer"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="调整列区域高度"
+          title="拖动调整列区域高度"
+          data-action="resize-structure-columns"
+          onPointerDown={startColumnsResize}
+          onDoubleClick={() => {
+            try {
+              localStorage.removeItem(columnHeightKey)
+            } catch {
+              /* 自动高度仅影响当前会话 */
+            }
+            setColumnsHeight(null)
+          }}
+        />
       </section>
 
       <section className="panel-section">

@@ -111,7 +111,10 @@ async function main() {
 
     let ready = false
     for (let i = 0; i < 60; i += 1) {
-      ready = await evaluate("Boolean(document.querySelector('.conn-row'))")
+      // 全新数据目录下没有连接，空状态页也算加载完成；body 还没解析出来时先等下一轮
+      ready = await evaluate(
+        "Boolean(document.querySelector('.conn-row')) || (document.body?.innerText || '').includes('还没有配置数据库连接')",
+      )
       if (ready) break
       await sleep(500)
     }

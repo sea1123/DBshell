@@ -34,7 +34,7 @@ await check('SQL Server 元数据正确', () => {
   assert.equal(meta.defaultUser, 'sa')
   assert.equal(meta.quote, '[')
   assert.equal(meta.form.kind, 'network')
-  assert.deepEqual(meta.capabilities.sort(), ['browse', 'ddl', 'diagnose', 'edit', 'export', 'index', 'query', 'users'])
+  assert.deepEqual(meta.capabilities.sort(), ['browse', 'ddl', 'diagnose', 'edit', 'export', 'index', 'query', 'rollback', 'users'])
 })
 await check('getDriver 返回 mssql 模块', () => {
   const driver = getDriver('MSSQL')

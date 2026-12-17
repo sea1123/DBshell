@@ -16,10 +16,12 @@
  */
 const path = require('node:path')
 const fs = require('node:fs')
+const crypto = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { app, BrowserWindow, dialog, shell, Menu, ipcMain } = require('electron')
 const { createUpdater } = require('./updater.cjs')
 const { attachZoomShortcuts, zoomIn, zoomOut, resetZoom } = require('./zoom.cjs')
+const dataDirTools = require('./data-dir.cjs')
 
 let serverHandle = null
 /** 自动更新器：在 boot() 里 attach 窗口后开始静默检查 */
@@ -65,81 +67,113 @@ function isWritableDir(dir) {
   }
 }
 
-/**
- * 软件安装目录下的 DBdata（绿色便携风格）；不可写就退回用户目录。
- * 只有 Windows 这么做：macOS 的 .app 是只读的，往里写会被系统拦住，
- * 所以 mac 直接用用户目录（~/Library/Application Support/DBShell/dbshell-data）。
- */
-function installDataDir() {
-  if (process.platform !== 'win32') return null
+/** 数据目录不能放安装目录里：NSIS 升级/卸载会整目录删掉 */
+function isUnsafeDataDir(dir) {
+  return Boolean(dir) && dataDirTools.isInsideInstallDir(dir, app.getPath('exe'))
+}
+
+/** 开发模式（`npm run desktop`）的旧数据目录：electron 默认 app 名是 Electron */
+function legacyDevDataDir() {
   try {
-    const base = path.dirname(app.getPath('exe'))
-    const target = path.join(base, 'DBdata')
-    return isWritableDir(target) ? target : null
+    return path.join(app.getPath('appData'), 'Electron', 'dbshell-data')
   } catch {
     return null
   }
 }
 
-/** 老版本用的用户目录（迁移来源） */
-function legacyDataDir() {
-  return path.join(app.getPath('userData'), 'dbshell-data')
-}
-
-function defaultDataDir() {
-  return installDataDir() || legacyDataDir()
+/** 旧默认位置：安装目录下的 DBdata（升级会被 NSIS 删掉，只用于迁移） */
+function legacyInstallDataDir() {
+  return dataDirTools.installDataDir(app.getPath('exe'))
 }
 
 /**
- * 一次性迁移：默认目录从「用户目录」改成「安装目录/DBdata」时，
- * 如果新目录是空的而老目录有配置，就把文件复制过去，避免连接配置丢失。
+ * 默认数据目录：用户目录（Electron userData）。
+ *
+ * 以前放在「安装目录\DBdata」，但 electron-builder 的 NSIS 卸载器在升级时会
+ * `RMDir /r $INSTDIR`，把连接配置和用户自装的驱动（drivers/）一起删掉——
+ * 0.5.1 之前的用户升级后连接全丢就是这个原因。现在一律放用户目录。
+ */
+function defaultDataDir() {
+  return dataDirTools.defaultDataDir(app.getPath('userData'))
+}
+
+/**
+ * 一次性迁移：把老位置（安装目录\DBdata，以及更早的 userData/dbshell-data）的数据
+ * 整目录搬到新的默认位置。目标已有 connections.json 就不动。
  */
 function migrateLegacyData(target) {
   try {
-    if (!target || target === legacyDataDir()) return
-    const oldConnections = path.join(legacyDataDir(), 'connections.json')
-    const newConnections = path.join(target, 'connections.json')
-    if (!fs.existsSync(oldConnections)) return
-    if (fs.existsSync(newConnections)) return
-    fs.mkdirSync(target, { recursive: true })
-    for (const name of fs.readdirSync(legacyDataDir())) {
-      const from = path.join(legacyDataDir(), name)
-      const to = path.join(target, name)
-      if (fs.statSync(from).isFile() && !fs.existsSync(to)) fs.copyFileSync(from, to)
+    const migrated = dataDirTools.migrateData(target, [legacyInstallDataDir(), legacyDevDataDir()])
+    if (migrated && process.env.DBSHELL_DESKTOP_LOG === '1') {
+      process.stdout.write(`[dbshell] 已从 ${migrated} 迁移数据到 ${target}\n`)
     }
   } catch {
-    /* 迁移失败不影响启动，用户还能用默认位置 */
+    /* 迁移失败不影响启动，用户还能在新目录里重新添加 */
   }
 }
 
-/** 生效的数据目录：自定义优先，否则默认 */
+/** 生效的数据目录：自定义优先，否则默认；安装目录里的自定义位置直接忽略 */
 function resolveDataDir() {
   const custom = readCustomDataDir()
-  if (custom) {
-    try {
-      fs.mkdirSync(custom, { recursive: true })
-      return custom
-    } catch {
-      // 目录不可用（被删/无权限）就退回默认
-      return defaultDataDir()
-    }
+  const fallback = defaultDataDir()
+  const preferred = dataDirTools.pickDataDir({
+    customDir: custom,
+    exePath: app.getPath('exe'),
+    defaultDir: fallback,
+  })
+  try {
+    fs.mkdirSync(preferred, { recursive: true })
+    return preferred
+  } catch {
+    // 自定义目录被删/无权限：退回默认；默认也建不了就让服务端报错
+    return fallback
   }
-  return defaultDataDir()
 }
 
 function registerSettingsIpc() {
+  const readViewAnnotations = () => {
+    const file = path.join(process.env.DBSHELL_DATA || defaultDataDir(), 'view-annotations.json')
+    try {
+      const value = JSON.parse(fs.readFileSync(file, 'utf8'))
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+    } catch {
+      return {}
+    }
+  }
+  ipcMain.handle('dbshell:view-annotations:get', () => readViewAnnotations())
+  ipcMain.handle('dbshell:view-annotations:set', (_event, key, patch) => {
+    const all = readViewAnnotations()
+    const previous = all[String(key)] || {}
+    const next = { ...previous, ...(patch && typeof patch === 'object' ? patch : {}) }
+    if (!next.alias && !Object.keys(next.columns || {}).length) delete all[String(key)]
+    else all[String(key)] = next
+    const file = path.join(process.env.DBSHELL_DATA || defaultDataDir(), 'view-annotations.json')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const temp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(temp, JSON.stringify(all, null, 2), { mode: 0o600 })
+    fs.renameSync(temp, file)
+    return next
+  })
+
   ipcMain.handle('dbshell:settings:get', () => {
     const active = process.env.DBSHELL_DATA || defaultDataDir()
+    const custom = readCustomDataDir()
+    const unsafeCustom = Boolean(custom) && isUnsafeDataDir(custom)
     return {
       dataDir: active,
       defaultDir: defaultDataDir(),
-      customDir: readCustomDataDir(),
+      // 安装目录里的自定义位置不可用：不显示成「已使用自定义位置」
+      customDir: unsafeCustom ? null : custom,
+      ignoredCustomDir: unsafeCustom ? custom : null,
+      warning: unsafeCustom
+        ? `之前保存的数据位置「${custom}」在安装目录里，升级/卸载会把整个安装目录删掉，已自动改用默认位置 ${defaultDataDir()}。旧位置里的文件需要的话请手动复制过来。`
+        : '',
       locationFile: locationFile(),
       /**
-     * 只有「保存的目录」和「实际生效的目录」不一致时才需要重启。
-     * 自定义目录被清掉、但当前仍在自定义目录上跑，也算待重启。
-     */
-    pendingRestart: (readCustomDataDir() || defaultDataDir()) !== active,
+       * 只有「保存的目录」和「实际生效的目录」不一致时才需要重启。
+       * 自定义目录被清掉、但当前仍在自定义目录上跑，也算待重启。
+       */
+      pendingRestart: !unsafeCustom && (custom || defaultDataDir()) !== active,
       canChange: true,
     }
   })
@@ -159,6 +193,12 @@ function registerSettingsIpc() {
   ipcMain.handle('dbshell:settings:set-data-dir', (event, dir) => {
     const target = String(dir || '').trim()
     if (!target) return { ok: false, message: '目录不能为空' }
+    if (isUnsafeDataDir(target)) {
+      return {
+        ok: false,
+        message: '安装目录（及其子目录）不能用来存数据：升级/卸载会把它删掉，请选择安装目录之外的文件夹。',
+      }
+    }
     try {
       fs.mkdirSync(target, { recursive: true })
       // 可写性检查：写个临时文件再删掉
@@ -204,6 +244,72 @@ function registerSettingsIpc() {
     chrome: process.versions.chrome,
     node: process.versions.node,
   }))
+}
+
+/* ---------------- 导入转换：保存框 ---------------- */
+
+/**
+ * 只在用户通过系统保存框选中路径后才允许写入，避免渲染进程能写任意路径。
+ * 换成 token 而不是直接把路径交回写接口。
+ */
+const pendingSaveFiles = new Map()
+
+function saveFilterLabel(ext) {
+  const map = { sql: 'SQL 脚本', csv: 'CSV 文件', json: 'JSON 文件', xlsx: 'Excel 工作簿' }
+  return map[String(ext || '').toLowerCase()] || '文件'
+}
+
+function registerConvertIpc() {
+  ipcMain.handle('dbshell:convert:choose-save-path', async (event, options) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const rawName = path.basename(String(options?.fileName || 'converted'))
+    const fileName = rawName.replace(/[\\/:*?"<>|]/g, '_').trim() || 'converted'
+    const requestedDir = typeof options?.defaultDir === 'string' ? options.defaultDir.trim() : ''
+    let baseDir = app.getPath('downloads')
+    try {
+      if (requestedDir && fs.existsSync(requestedDir) && fs.statSync(requestedDir).isDirectory()) {
+        baseDir = requestedDir
+      }
+    } catch {
+      /* 默认目录不可用就用下载目录 */
+    }
+    const ext = path.extname(fileName).replace(/^\./, '').toLowerCase()
+    const filters = ext
+      ? [
+          { name: saveFilterLabel(ext), extensions: [ext] },
+          { name: '所有文件', extensions: ['*'] },
+        ]
+      : [{ name: '所有文件', extensions: ['*'] }]
+    const result = await dialog.showSaveDialog(win, {
+      title: '保存转换后的文件',
+      defaultPath: path.join(baseDir, fileName),
+      buttonLabel: '保存',
+      filters,
+    })
+    if (result.canceled || !result.filePath) return null
+    let filePath = String(result.filePath)
+    if (!path.extname(filePath) && ext) filePath = `${filePath}.${ext}`
+    const token = crypto.randomBytes(16).toString('hex')
+    const timer = setTimeout(() => pendingSaveFiles.delete(token), 10 * 60 * 1000)
+    timer.unref?.()
+    pendingSaveFiles.set(token, { path: filePath, timer })
+    return { token, path: filePath }
+  })
+
+  ipcMain.handle('dbshell:convert:write-save-file', async (_event, token, base64) => {
+    const key = String(token || '')
+    const entry = pendingSaveFiles.get(key)
+    if (!entry) return { ok: false, message: '保存位置已失效，请重新选择保存位置' }
+    pendingSaveFiles.delete(key)
+    if (entry.timer) clearTimeout(entry.timer)
+    try {
+      const data = Buffer.from(String(base64 || ''), 'base64')
+      await fs.promises.writeFile(entry.path, data)
+      return { ok: true, path: entry.path }
+    } catch (err) {
+      return { ok: false, message: String(err?.message || err) }
+    }
+  })
 }
 
 /**
@@ -368,9 +474,20 @@ async function boot() {
   log('boot 开始')
 
   // 数据目录：优先用设置里保存的自定义位置，否则 userData/dbshell-data
-  process.env.DBSHELL_DATA = process.env.DBSHELL_DATA || resolveDataDir()
-  // 首次用安装目录/DBdata 时，把用户目录里的老配置搬过来
-  if (!readCustomDataDir()) migrateLegacyData(process.env.DBSHELL_DATA)
+  const envDataDir = process.env.DBSHELL_DATA
+  const savedCustomDir = readCustomDataDir()
+  const unsafeCustomDir = Boolean(savedCustomDir) && isUnsafeDataDir(savedCustomDir)
+  process.env.DBSHELL_DATA = envDataDir || resolveDataDir()
+  /**
+   * 实际落在默认位置时才做老数据迁移（安装目录\DBdata、开发模式 Electron 目录）。
+   * 自定义位置（且可用）时不搬，避免把用户特意选的新目录又塞满老配置。
+   */
+  const usingDefaultDataDir =
+    !envDataDir && path.resolve(process.env.DBSHELL_DATA) === path.resolve(defaultDataDir())
+  if (usingDefaultDataDir) migrateLegacyData(process.env.DBSHELL_DATA)
+  if (unsafeCustomDir) {
+    log(`已忽略安装目录里的数据位置 ${savedCustomDir}，改用 ${process.env.DBSHELL_DATA}`)
+  }
   log(`数据目录 ${process.env.DBSHELL_DATA}`)
   process.env.DBSHELL_WEB_DIR = process.env.DBSHELL_WEB_DIR || path.join(__dirname, '..', 'dist')
   process.env.DBSHELL_NO_OPEN = '1'
@@ -457,6 +574,7 @@ if (process.platform === 'win32') app.setAppUserModelId('com.dbshell.app')
 
 app.whenReady().then(() => {
   registerSettingsIpc()
+  registerConvertIpc()
   buildMenu()
   return boot()
 }).catch((err) => {

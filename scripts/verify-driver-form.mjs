@@ -213,12 +213,14 @@ async function main() {
     check(dameng?.text.includes('因版权限制'), '达梦卡片带「因版权限制」提示')
     await page.screenshot({ path: path.join(SHOT_DIR, 'verify-31-driver-picker.png') })
 
-    // 点未安装的卡片 → 手动下载提醒面板；返回后仍在类型页
+    // 点未安装的卡片 → 驱动安装面板；返回后仍在类型页
     await page.$eval('.driver-card.unavailable', (el) => el.click())
     await page.waitForSelector('.driver-install')
     const installHint = await page.$eval('.driver-install', (el) => el.textContent || '')
     check(installHint.includes('因版权限制'), '提醒面板写明因版权限制')
-    check(installHint.includes('手动下载'), '提醒面板要求手动下载')
+    // 现在支持一键安装（从 npm 官方源下载），不再是「手动下载」老文案
+    check(installHint.includes('安装驱动'), '提醒面板提供「安装驱动」按钮')
+    check(installHint.includes('选择驱动文件'), '提醒面板提供导入本地压缩包入口')
     check(installHint.includes('npm install dmdb'), '提醒面板给出 npm 安装命令')
     await clickByText(page, '.driver-install-actions button', '返回')
     await page.waitForSelector('.driver-grid')

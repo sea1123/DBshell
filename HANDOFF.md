@@ -1,7 +1,7 @@
 # DBShell 会话交接摘要
 
-- 日期：2026-12-11
-- 当前版本：**0.5.0**（已打包）
+- 日期：2026-12-17
+- 当前版本：**0.5.5**（已打包，见「本次改动（三十）」）
 - 工作目录：`D:\tool\数据库`
 - 技术栈：Electron 22（Chromium 108）+ React 19 + Vite + Node/Express；MySQL / PostgreSQL
 - 本地验证环境：MySQL 8.0.40 @ 127.0.0.1:3306（root），测试库 `cloud` / `studywords`
@@ -15,19 +15,32 @@
 - 新增**发布工具轻量版启动器**：`release/publisher/DBShell发布工具-0.4.4-轻量版.exe`（约 52 KB，需本机 Node）；
   Electron 版（65 MB）只保留源码，需要时 `npm run dist:publisher` 重新打包（本次改动，未发版，不进安装包）
 - 新增**表头列注释**：列名 / 类型 / 中文注释三行显示
+- 新增**导入文件转换**（顶栏「导入转换」，已打进 2026-12-17 20:31 重打的 0.5.5，见本次改动（三十二））：xlsx/xls/csv/tsv/json
+  选工作表与表头后转成 SQL/CSV/JSON/XLSX；支持直接导入已有表、生成文件（先弹保存框）、
+  生成可复制插入语句（仅 SQL 目标），详见「本次改动（三十一）」
+- 设置 → **数据存储改为只读展示**：数据目录 + 关键文件路径（connections.json / key.bin /
+  sql-history.json / audit-log.json / update.json / drivers/ / dbshell-location.json）+
+  「打开目录」「复制路径」，不再提供「选择目录 / 保存 / 恢复默认位置」；
+  同时修掉侧栏空状态「＋ 新建连接」加号偏上的问题（见「本次改动（十四）」，本次改动，未发版）
 - 新增**新建连接类型选择页**：先选 MySQL / PostgreSQL（驱动图标 + 默认端口），再填连接信息；
   编辑连接仍直达表单（本次改动，未发版）
 - 新增**多数据库支持**：MySQL / MariaDB / TiDB / PostgreSQL / SQL Server / Oracle /
   SQLite / 达梦 DM8（达梦驱动由用户自装）；新增设置 → 数据库驱动页；
   SQL Server / Oracle / SQLite / 达梦已支持数据编辑、建表改表、单表导出、索引设计、整库导出，
   以及（SQLite 除外）诊断与用户管理（本次改动，未发版）
-- 安装包产物：`release/DBShell-0.5.0-setup.exe`（82,203,330 字节）+ `.blockmap`
-- 版本号已同步：`package.json` / `package-lock.json` = 0.5.0；关于弹窗兜底文案 = 0.5.0
+- 新增**自动回滚按库实现**：MySQL/MariaDB 用 binlog，Oracle 用 LogMiner，达梦用闪回/LogMiner，
+  SQL Server 用 CDC，SQLite 用 `.bak` 整库恢复，PG/TiDB 显示不可用原因与替代方案（本次改动，未发版）
+- 安装包产物：`release/DBShell-0.5.5-setup.exe`（83,563,903 字节，sha256
+  `f2d2e7be9fa36262174c23cba2f7ac3fdcde83e19fb4b8df893e0728f6c00c90`）+ `.blockmap`（88,753 字节）；
+  2026-12-17 20:31 重打（覆盖 16:35 的 0.5.5 包），含导入文件转换（xlsx/xls 读取依赖已打进包）+
+  此前的结构列区高度可调、视图私有注释、标签栏溢出导航与「+」固定；
+  0.5.4 安装包仍在 `release/DBShell-0.5.4-setup.exe`
+- 版本号已同步：`package.json` / `package-lock.json` = 0.5.5；关于弹窗兜底文案 = 0.5.5
 - 更新源已接真实仓库：`https://gitee.com/shallowdream301/dbshell/raw/master/release/latest.json`
   （0.4.1 / 0.4.2 已发布；0.4.3 未发布，直接打成 0.4.4）
-- **本机 `D:\DBSHELL` 现装 0.4.1**
-  （历史：原 0.3.1 → 验证静默升级到 0.4.0 → 再到 0.4.1；要回旧版装
-  `release/DBShell-0.3.1-setup.exe`，不想留就运行 `D:\DBSHELL\Uninstall DBShell.exe`）
+- **本机 `D:\DBshell` 现装 0.5.2**（0.5.5 安装包已产出，待安装/发布）
+  （历史：0.3.1 → 0.4.0 → 0.4.1 → …；要回旧版装 `release/DBShell-0.3.1-setup.exe`，
+  不想留就运行 `D:\DBshell\Uninstall DBShell.exe`）
 - 更新逻辑有单元测试 + 浏览器 UI 自检 + 真 Electron 端到端自检 + 静默检查回归四套
 - **macOS 版**：代码/打包配置已就绪（`npm run dist:mac`，dmg+zip、x64/arm64、ad-hoc 签名），
   但 Windows 上 electron-builder 禁止构建 mac 目标，**mac 安装包还没实际产出**，需在 Mac 上跑一次；
@@ -654,6 +667,23 @@ node scripts/verify-capability-gating.mjs / verify-sqlite-ui.mjs / verify-ui-cha
 - 验证：`scripts/verify-new-query-target.mjs`——选 MySQL 的库新建查询用 MySQL，
   选达梦的库新建查询改用达梦（之前的 bug 点）。
 
+### 修复：点侧栏连接不切换当前连接（未发版）
+
+- 现象：当前开着 SQL Server 的标签时，点侧栏的达梦连接行，高亮、状态栏和之后的「新建查询」
+  仍然停在 SQL Server；之前选中的别的库（如 Oracle 的 ANONYMOUS）还留在搜索框里。
+- 原因：`App.tsx` 的 `activeConnection` 和传给侧栏的 `activeConnId` 都以「当前标签的连接」优先，
+  侧栏点连接只改了 `activeConnId`；`treeSelection` / Sidebar 内部的 `selectedDb` 也没跟着清。
+- 修复：
+  - `activeConnection` 改为 `activeConnId` 优先；点回标签时 `focusConnection()` 让 activeConnId 跟着标签走；
+  - 新增 `focusConnection(connId)`：切连接时同时清掉属于别的连接的 `treeSelection`；
+    侧栏点连接/点标签/打开表/编辑器里切换连接/执行 SQL 都走它；
+  - Sidebar 在 `activeConnId` 变化或点连接行时清掉别的连接的选库/选表与搜索关键词；
+  - 顶栏「历史 / 审计 / 诊断」的库按当前连接取（不再拿别的前台标签的库），
+    同类工具标签重复点击时把面板切到新连接；
+  - 状态栏的「库」跟当前连接走。
+- 验证：`node scripts/verify-connection-activate.mjs`（自带临时服务 + 两个 SQLite 连接，不碰真实配置）
+  修复前 4 项红、修复后全绿；另跑 `npx tsc --noEmit` + `npm run build`。
+
 ### 修复：设置窗口尺寸不统一 / 关于副标题（0.5.0）
 
 - 设置对话框各分类高度原来随内容变化（数据存储页矮、数据库驱动页高），切换时窗口跳动。
@@ -670,6 +700,409 @@ node scripts/verify-capability-gating.mjs / verify-sqlite-ui.mjs / verify-ui-cha
 - 修复：只对**有注释**的列生成 COMMENT 语句（表注释本来就只在有值时生成）；
   前端预览/复制把多条语句用 `;` 连接，方便复制出去执行。
 - 验证：`test-ddl-dialects.mjs` 27 项通过；实际生成 SQL 里不再有 `IS NULL`。
+
+### 修复：升级后连接被清空、达梦驱动丢失（0.5.2）
+
+- 现象：从旧版本升级到 0.5.0/0.5.1 后，连接只剩一条 MySQL，之前装的 dmdb 驱动也没了。
+- 原因：Windows 默认数据目录是「安装目录\DBdata」，而 electron-builder 的 NSIS
+  在升级时会执行 `RMDir /r $INSTDIR`，把 `connections.json`、`key.bin`、`drivers/` 一起删掉。
+  首启迁移又是「目标已有 connections.json 就跳过」，于是只剩 `%APPDATA%\DBShell\dbshell-data`
+  里 0.4.x 的老配置（一条 MySQL），且迁移只复制顶层文件、不复制 `drivers/`。
+- 修复（三处）：
+  1. **默认数据目录改到用户目录** `%APPDATA%\DBShell\dbshell-data`（`desktop/data-dir.cjs`），
+     安装/升级/卸载都不再碰它；
+  2. **首启迁移整目录**：从「安装目录\DBdata」搬到用户目录，含 `drivers/` 子目录；
+     两边都有配置时按文件 mtime 取新、覆盖前把旧文件备份成 `*.before-migrate`，
+     `connections.json` 被替换时 `key.bin` 跟着换（否则密码解不开）；
+  3. **安装包兜底**：`build/nsis-dbdata.nsh` 在升级时先把 `$INSTDIR\DBdata` 备份到 `%TEMP%`，
+     装完再还原（`nsis.include` 已挂到 package.json），覆盖「用户自定义安装目录里的 DBdata」场景。
+- 验证：
+  - `scripts/test-data-dir-migration.mjs`（9 项）覆盖路径规则、整目录搬运、覆盖/备份/不倒退；
+  - 真机升级实测：静默装 0.5.1 → 写入 3 条连接 + dmdb → 静默升级到 0.5.2 →
+    `DBdata` 里连接与驱动都在 → 首启后迁移到用户目录，连接与 dmdb 均在；
+  - `verify-packaged-multi-db.mjs` 调整为「空数据目录也算加载完成」。
+
+### 修复：自定义数据目录落在安装目录，升级后连接丢失（0.5.2 用户反馈）
+
+- 现象：安装/升级后连接列表空了；设置里「实际使用」显示 `D:\DBshell`（安装目录本身），
+  旧数据在 `D:\DBshell\DBdata`，被 NSIS 升级清掉。
+- 原因：用户在设置里把自定义数据目录选成了安装目录（或它的子目录），
+  之前 `resolveDataDir()` 只检查「目录能建」，不检查位置，于是数据写在会被升级删除的目录里；
+  一旦选了自定义位置，首启迁移也被跳过，旧 DBdata 不会搬过来。
+- 修复：
+  - `desktop/data-dir.cjs` 新增 `isInsideInstallDir` / `pickDataDir`：Windows 下安装目录及子目录
+    一律视为不安全；
+  - `desktop/main.cjs`：保存的位置在安装目录里就忽略并回退默认目录；设置页返回 `warning`，
+    界面上直接说明「为什么被改回默认」；`set-data-dir` 拒绝保存安装目录；
+  - 回退默认目录时仍执行老数据迁移，新增来源 `%APPDATA%\Electron\dbshell-data`
+    （开发模式 `npm run desktop` 的旧数据），可以把 oo 等连接捞回默认目录；
+  - 设置页新增警告条（`data-settings-warning`）。
+- 验证：
+  - `scripts/test-data-dir-migration.mjs` 11 项（新增安装目录判定、回退选择）；
+  - 打包版端到端：把 location 临时指向 `release/win-unpacked`，启动后实际目录回退到
+    `%APPDATA%\DBShell\dbshell-data`、设置页出现警告、Electron 开发目录的 `oo` 连接被迁进来；
+  - 测试后已恢复原 location 与数据目录。
+- 遗留：用户原来那 4 条连接（MySQL/Oracle/DM/SQL Server）没找到可恢复副本——旧位置在安装目录，
+  升级时被 NSIS 删除；本机只在 `%APPDATA%\Electron\dbshell-data` 找到 `测试` 和 `oo` 两条，
+  已通过迁移逻辑找回。
+
+### 修复：Oracle 查询标签把服务名当 schema（ORA-01435 用户不存在）
+
+- 现象：Oracle 连接里新建查询/打开诊断，右下角连续弹 `ORA-01435: 用户不存在`；
+  状态栏显示「库 FREEPDB1」。
+- 原因：Oracle 连接的 `conn.database` 字段是「服务名 / SID」（FREEPDB1/ORCL）；
+  前端拿它填 `tab.database`，服务端 `ownerOf()` 又把它当 schema 执行
+  `ALTER SESSION SET CURRENT_SCHEMA = "FREEPDB1"`，于是每个请求都 ORA-01435。
+  之前只在「从侧栏点表/库」时带真实 schema，所以没暴露。
+- 修复：
+  - 驱动 `ownerOf()`：传入的 database 等于连接的服务名（或为空）时，回退到登录用户同名 schema；
+  - 前端新增 `defaultDatabaseOf(conn)`：Oracle 新建标签默认用登录用户 schema，不再用服务名；
+  - `safeEditContext` 改用 ownerOf 解析。
+- 验证：
+  - `scripts/test-oracle-driver.mjs` 13 项（新增服务名/schema 回退断言）；
+  - 真 Oracle：`database: FREEPDB1` 调 `/api/query` 成功且 `CURRENT_SCHEMA=SYSTEM`；
+  - 浏览器打开 Oracle → 新建查询默认库为 `SYSTEM`，诊断页无 ORA-01435。
+
+## 本次改动（十三，未发版）：把自动回滚扩展到所有支持的数据库类型
+
+需求：现有「自动回滚」只对 MySQL 系开放（binlog + mysqlbinlog）。这次把能力位、路由和诊断页面泛化，
+按每个库实际能拿到的东西实现；拿不到的（PG / TiDB）明确给出原因和替代方案，不再让页签直接消失。
+
+### 能力 matrix
+
+| 类型 | 回滚来源 | 状态 |
+| --- | --- | --- |
+| MySQL / MariaDB | binlog + `mysqlbinlog`（MariaDB 也认 `mariadb-binlog`） | 原有，接入通用接口 |
+| TiDB | 没有本地 binlog；提示用 TiCDC / 旧版 TiDB Binlog | 只给说明 |
+| Oracle | LogMiner `V$LOGMNR_CONTENTS.SQL_UNDO`（联机 / 归档 redo） | 新增 |
+| 达梦 DM8 | 优先 `V$FLASHBACK_TRX_INFO.UNDO_SQL`；退了用 LogMiner `SQL_UNDO` | 新增 |
+| SQL Server | CDC 变更表前像 / 后像；Express 不支持 CDC，给快照/备份替代说明 | 新增 |
+| SQLite | 首次写入前自动生成的 `<file>.bak` 整库恢复（恢复前再留 `.before-restore-*`） | 新增 |
+| PostgreSQL | 没有可回溯的行级日志；逻辑解码只能读建槽之后，PITR 是整库恢复 | 只给说明 |
+
+### 实现点
+
+- **能力位**：`CAPABILITY.ROLLBACK`（`server/drivers/meta.js`），8 个驱动都声明；前端诊断按钮的
+  可用条件从「有 diagnose」改为「有 diagnose 或 rollback」，SQLite 因此也能进诊断页（只有自动回滚页签）。
+- **通用路由**（`server/routes/insight.js`）：
+  - `POST /api/rollback/info` → 当前连接的回滚来源、可用性、配置、开启步骤；
+  - `POST /api/rollback/preview` → 生成逆向 SQL（MySQL 不传 file 时自动用最新 binlog）；
+  - `POST /api/rollback/execute` → 整体事务执行；只允许 INSERT/UPDATE/DELETE/MERGE（防被改成 DDL）；
+  - `POST /api/rollback/restore` → SQLite 的 `.bak` 整库恢复；
+  - 旧的 `/api/binlog/rollback/*` 保留兼容。
+- **整体事务**：`server/sql/transaction.js` 统一 BEGIN/逐条/COMMIT/ROLLBACK 的执行与错误信息；
+  mssql / oracle / dameng / sqlite / postgres 都补了 `runTransaction`（MySQL 原有）。
+- **MySQL 系**（`server/drivers/mysql.js`）：`rollbackInfo` / `rollbackPreview`；TiDB 通过别名或
+  `VERSION()` 识别，直接返回「没有本地 binlog，用 TiCDC」。
+- **Oracle**（`server/drivers/oracle.js`）：`collectLogminerInfo` 检查 `V$DATABASE.LOG_MODE`、
+  容器、`V$LOGMNR_CONTENTS` 权限、联机/归档日志；`rollbackPreview` 按 GROUP 只加一个 member，
+  `START_LOGMNR` 带 `DICT_FROM_ONLINE_CATALOG + COMMITTED_DATA_ONLY + SKIP_CORRUPTION`，
+  查询 `SQL_UNDO`、拼接 `CSF=1` 续行、按 `SCN/RS_ID/SSN` 倒序，`finally END_LOGMNR`。
+  NOARCHIVELOG 只能挖联机日志、PDB 连接可能需要在 CDB$ROOT 执行，都会在 warnings 里提示。
+- **达梦**（`server/drivers/dameng.js`）：`collectDmRollbackInfo` 读 `V$DM_INI`（ENABLE_FLASHBACK /
+  ARCH_INI / RLOG_APPEND_LOGIC / UNDO_RETENTION）；闪回可用时按 `COMMIT_TIMESTAMP` 查
+  `V$FLASHBACK_TRX_INFO` 的 `UNDO_SQL`；否则在归档 + `RLOG_APPEND_LOGIC=2` 时走 `DBMS_LOGMNR`
+  的 `SQL_UNDO`；两条都不可用时返回 `available:false` + dm.ini 开启步骤。
+- **SQL Server**（`server/drivers/mssql.js`）：`collectCdcInfo` 检测 Edition / `is_cdc_enabled` /
+  `cdc.change_tables`；预览用 `fn_cdc_map_time_to_lsn` 映射时间窗，再读
+  `cdc.<capture_instance>_CT`（比走 gated function 更容易按 `__$seqval` 配对前后像）。
+  1=删→插回、2=插→删除、3+4=更新→写回前像；自增列不恢复原值并提示，无主键用全列定位。
+  Express 直接返回「不支持 CDC」+ 快照/备份替代说明。
+- **SQLite**（`server/drivers/sqlite.js`）：`rollbackInfo` 检测 `<file>.bak`；`restoreBackup`
+  先关缓存 → 当前文件另存 `.before-restore-<时间戳>` → 临时文件再改名，恢复前有反悔副本。
+- **前端**（`web/src/panels/RollbackSection.tsx` / `DiagnosePanel.tsx` / `api.ts` / `types.ts`）：
+  按 `source` 显示不同表单与说明；MySQL 保留 binlog 文件下拉；Oracle/DM/SQL Server 只需时间窗 + 表过滤；
+  SQLite 显示备份/当前文件信息和「从 .bak 恢复」；不可用时显示 reason / hint / 可复制的开启步骤。
+  DiagnosePanel 现在按 `canDiagnose` / `canBinlog` / `canRollback` 三个能力分别过滤页签，
+  SQLite 只显示自动回滚页签。
+
+### 测试与验证
+
+```bash
+node scripts/test-rollback-core.mjs      # 5 项：事务执行/失败回滚/空列表
+node scripts/test-rollback-mysql.mjs     # 3 项：TiDB 识别 / MySQL-MariaDB 不误判
+node scripts/test-rollback-oracle.mjs    # 4 项：LogMiner 探测 / SQL_UNDO 映射 / CSF
+node scripts/test-rollback-dameng.mjs    # 5 项：闪回 / LogMiner / UNDO_SQL 映射
+node scripts/test-rollback-mssql.mjs     # 7 项：CDC 状态 / 三操作逆向 / 自增列 / 无主键
+node scripts/test-rollback-sqlite.mjs    # 4 项：真 sql.js 文件 / .bak / 恢复 / 安全副本
+node scripts/verify-rollback-ui.mjs      # 无头 Chrome：MySQL / 假不可用页 / SQLite / .bak 恢复
+node scripts/verify-real-rollback.mjs    # 真库：MySQL + SQLite 已通过；Oracle/DM/MSSQL 读环境变量
+```
+
+- 本机实跑已过（2026-12-12）：
+  - **MySQL**：`cloud.zz_ui_verify_tmp` 临时表 UPDATE + DELETE → 生成 2 条 → 执行 → 数据回到 alpha/gamma；
+  - **SQLite**：真实临时文件写入 → `.bak` → 恢复 → 回到 1 行，`.before-restore-*` 存在；
+  - **Oracle 23ai Free / SYSTEM / FREEPDB1**：临时开启最小补充日志后，用 Per-PDB LogMiner 生成
+    `INSERT` + `UPDATE ... WHERE ROWID`，执行后数据回到 alpha/gamma；验证完已关闭补充日志。
+    未开补充日志时，`rollbackInfo` 会返回 `available:false` + `ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;` 步骤；
+  - **达梦 DM8 / SYSDBA**：临时 `SP_SET_PARA_VALUE(1,'ENABLE_FLASHBACK',1)` 后走
+    `V$FLASHBACK_TRX_INFO.UNDO_SQL`，执行后数据回到 alpha/gamma；验证完已恢复 `ENABLE_FLASHBACK=0`。
+    LogMiner 路径（归档 + `RLOG_APPEND_LOGIC=2`）需要改 dm.ini 重启，本机没验；
+  - **SQL Server 2025 Express**：CDC 本身不支持（预期），`rollbackInfo` 返回 Express 说明；
+    额外验证了新加的 `runTransaction`：两条 INSERT 第二条主键冲突 → 整体回滚后表里 0 行。
+- 新增截图：`shots/verify-rollback-01-mysql.png`、`verify-rollback-02-unavailable.png`、
+  `verify-rollback-03-sqlite.png`。
+- 真库脚本：`node scripts/verify-real-rollback.mjs`（MySQL/SQLite 免密；Oracle/DM/MSSQL 读
+  `ORA_PASSWORD` / `DM_PASSWORD` / `MSSQL_PASSWORD`，SQL Server 账号可用 `MSSQL_USER=sa`）。
+
+### 已知限制
+
+- Oracle 必须先开最小补充日志（`ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;`，CDB 级设置），
+  否则用户表 DML 不会出现在 `V$LOGMNR_CONTENTS` 里；PDB 连接走 Per-PDB LogMiner（19c RU10+），
+  不需要 ADD_LOGFILE；CDB$ROOT 才走「加联机/归档日志」的传统方式。
+- Oracle LogMiner 对 LOB/CLOB、DDL、链式行、部分长标识符没有 `SQL_UNDO`；NOARCHIVELOG 只能挖联机日志。
+- 达梦闪回受 `UNDO_RETENTION` 限制（本机默认 90 秒），LogMiner 要求归档 + `RLOG_APPEND_LOGIC=2`，
+  都要改 dm.ini 重启；本机只验证了闪回路径。
+- SQL Server CDC 的 Express 版不支持；自增列「找回删除」不恢复原值；CDC 默认只留 3 天。
+  本机是 Express，CDC 真实回滚没跑，只验证了不支持提示和整体事务回滚。
+- SQLite 是整库恢复，不是行级/时间窗回滚；`.bak` 只在本应用首次写入前生成一次。
+- PG 没有「事后读日志生成逆向 SQL」的官方接口，本工具只给说明；要覆盖得自己装审计触发器。
+- TiDB 的变更捕获在 TiCDC / TiDB Binlog，不在数据库连接里。
+- `scripts/ui-smoke.mjs` 仍是旧交互断言（历史遗留），没有随这次改动更新。
+
+### 改进：Oracle 补充日志开启步骤说清「在哪里执行」（未发版）
+
+- 现象：Oracle 自动回滚页只写「请让 DBA 在 CDB$ROOT 执行 ALTER DATABASE …」，
+  用户不知道在 DBShell 里该点哪里；同一页的黄色提示又写着「不要切到 CDB$ROOT」，容易误解。
+- 改动：
+  - `server/drivers/oracle.js`：PDB 连接的 `hint` 改成「顶栏『新建查询』→ 粘贴整段 → 执行 → 回本页『刷新』」，
+    并说明需要 SYSDBA / DBA 公共用户（SYSTEM 即可）；没有 CDB 权限时改用 CDB 根服务另建连接。
+  - `setupSql` 改成可直接执行的整段脚本：
+    `ALTER SESSION SET CONTAINER = CDB$ROOT;` → `ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;` →
+    `ALTER SESSION SET CONTAINER = "<当前 PDB>";`（切回 PDB 很重要，LogMiner 回滚必须在 PDB 里挖）；
+    CDB$ROOT 连接只给 `ALTER DATABASE` 一句。
+  - PDB 黄色提示改成「挖日志留在 PDB；只有开启补充日志需要切到 CDB$ROOT，执行完切回来」。
+  - `RollbackSection.tsx` 新增「在查询页打开」按钮（`data-action="load-rollback-setup"`），
+    直接把整段 SQL 放进新查询页；DiagnosePanel 把现有的 `onLoadSql` 透传下来。
+- 验证：`test-rollback-oracle.mjs` 6 项（新增 CDB$ROOT 只给一句、PDB 脚本包含切回语句）；
+  `verify-rollback-ui.mjs` 全过（新增 hint 文案、切容器脚本、按钮打开查询页三项断言）。
+- 说明：本机 Oracle 23ai Free 当前 `SUPPLEMENTAL_LOG_DATA_MIN=NO`；已查字典确认 SYSTEM 的 DBA 角色带
+  `SET CONTAINER` / `ALTER DATABASE` 权限，没有实际改用户库的补充日志开关。
+
+## 本次改动（十四，未发版）：侧栏「＋」对齐 + 设置数据存储改只读展示
+
+用户反馈两处（截图 2026-12-13）：
+
+1. 侧栏空状态的「＋ 新建连接」里，加号明显比文字高，像没对齐。
+   - 根因：`web/src/styles.css` 的 `.empty-side .icon { margin: 0 auto 10px; color: var(--border-strong) }`
+     也命中了按钮里的小图标（空状态自己的大图标才是直接子元素）：`margin-bottom: 10px` 让图标在
+     24px 按钮里被往上顶 5px，颜色也从白色变成灰的。无头浏览器实测偏差正好 5.00px。
+   - 修法：选择器改成 `.empty-side > .icon`，只作用于空状态自己的大图标。
+   - 验证：`scripts/verify-align-and-storage.mjs` 第 1 组——注入旧规则能复现 5px 偏移，修复后偏差 0.00px，
+     图标与文字同色、且都在按钮垂直中心上（截图 `shots/align-empty-sidebar.png`）。
+
+2. 设置 → 数据存储：既然数据目录由程序自动管理、不该手动换，就把更换入口去掉，改成展示关键文件位置。
+   - `web/src/components/SettingsDialog.tsx`：删掉「数据目录输入框 + 选择目录 + 保存 + 恢复默认位置」
+     与弹窗底部的「保存」按钮；改为只读 `code` 显示当前目录 +「打开目录」「复制路径」，
+     下面「关键文件」列表：连接配置 / 密码密钥 / SQL 历史 / 审计日志 / 更新设置 / 驱动目录 / 位置记录。
+   - 浏览器模式不再整段提示「不能修改数据位置」：照样显示目录和关键文件，只是没有「打开目录」
+     （补一句「请到桌面版里点」）。
+   - `server/routes/journal.js` 的 `/api/journal/data-dir` 增加 `secret`（key.bin）、`update`（update.json）、
+     `drivers`（drivers/）三个路径；`web/src/api.ts` 同步返回类型。
+   - `desktop/main.cjs`：安装目录里的旧自定义位置那条警告改成「已自动改用默认位置 xxx，旧文件需要的话手动复制」，
+     不再要求用户「重新选择」。后端 `choose-dir` / `set-dir` / `reset-dir` IPC 保留，只是界面不调用。
+   - `web/src/styles.css` 新增 `.settings-path-value`（只读路径块：浅底、等宽、可选中复制）。
+   - 文档：`scripts/gen_manual.py` 第 15.1 节按新界面改写；AGENTS.md 记下「别再加回更换入口」。
+   - 验证：`node scripts/verify-align-and-storage.mjs` 第 2、3 组（桌面版 / 浏览器模式），
+     断言没有选择目录/保存/恢复默认位置、7 行关键文件路径正确；
+     截图 `shots/settings-storage-desktop.png`、`shots/settings-storage-browser.png`。
+
+复验命令：`npm run build && node scripts/verify-align-and-storage.mjs`
+（脚本自带临时服务和独立数据目录，不碰真实连接配置）。
+
+## 本次改动（十五，未发版）：删除连接要同步到 connections.json
+
+用户反馈：侧栏「⋯ → 删除连接」之后，本机 `connections.json` 也要同步删掉这条。
+
+- 现有流程本来就是同步写盘：`App.tsx` 的 `confirmDelete()` → `DELETE /api/connections/:id`
+  → `store.deleteConnection()` → `writeAll()`（先写 `connections.json.<pid>.tmp` 再 `rename`，原子替换）。
+  用界面实测（`scripts/verify-connection-delete.mjs` 第 1 组）：删完文件里立刻少一条、`updatedAt` 刷新。
+- **真正的坑：`server/store.js` 里有一份进程内缓存 `cache`**。同一个数据目录被两个进程用时
+  （桌面版开了两个窗口、或桌面版 + `node server/index.js` 同时跑），
+  A 进程删掉的连接，B 进程缓存里还在；B 之后随便改一条连接，`writeAll()` 就拿带旧连接的列表覆盖文件，
+  用户看到的就是「删了连接，文件里又回来了」。
+  - 修法：去掉缓存，`readAll()` 每次都从盘上读（文件只有几 KB、增删改是低频操作）。
+    `writeAll()` 也不再回写缓存。多进程天然一致。
+  - 对照验证：把 `store.js` 退回旧版（`git stash push -- server/store.js`）跑同一脚本，
+    第 2 组「另一个实例看到 1 条」会失败（实际 2 条），并报「被删的连接复活」；修复版全过。
+- 顺带排查到用户机器上**有两个数据目录**，这也会造成「删了但文件没变」的错觉：
+  - 安装版（`D:\DBshell\DBShell.exe`）→ `%APPDATA%\DBShell\dbshell-data`
+  - `npm run desktop` 开发版 → `%APPDATA%\Electron\dbshell-data`
+    （`electron desktop/main.cjs` 直接跑文件，Electron 的默认 app 名是 `Electron`，
+    所以 userData 不是 DBShell；`desktop/main.cjs` 的 `legacyDevDataDir()` 就是按这个写迁移来源的）
+  - 设置 → 数据存储 现在会直接列出当前 `connections.json` 的完整路径，对照那个看即可。
+  - 没改这个命名（开发版和安装版是否共用一份数据是产品取舍，等用户确认再动）。
+- 新增 `scripts/verify-connection-delete.mjs`：临时服务 + 独立数据目录，界面点删除，
+  校验文件/接口两个实例视角，含「另一个实例新增连接不能把删掉的写回来」这条回归。
+
+## 本次改动（十六，未发版）：全量回归测试清单
+
+按「编译 → 单元 → 页面（不连库）→ 页面（连 MySQL）→ 真库 → Electron → 打包 → 发布工具」
+把仓库里的自检脚本排成一份可重复执行的清单：[docs/测试清单.md](docs/测试清单.md)。
+2026-12-13 按这份清单全量跑了一遍，**没有发现新的产品 bug**（此前修掉的连接列表缓存问题除外），
+顺手修了几个「测试自己过期」的脚本：
+
+- `scripts/test-mssql-driver.mjs` / `scripts/test-sqlite-driver.mjs`：capabilities 断言缺 `rollback`
+  （自动回滚扩展到全驱动后 meta 变了），补上后通过。
+- `scripts/verify-driver-form.mjs`：还在断言「提醒面板要求手动下载」，
+  而界面早已改成「安装驱动（npm 源下载）/ 复制命令 / 选择驱动文件」三种方式，改成断言新文案。
+- `scripts/verify-update-electron.mjs`：假更新版本号写死 `0.5.0`，本机版本 0.5.2 时判定「不是新版」，
+  更新弹窗根本不出现（表现为找不到 `[data-action="update-download"]`）。
+  现在假版本号 = 当前版本 patch + 1，发版后不用再改测试。
+- `release/publisher/` 里只有 0.4.4 的轻量版启动器，`verify-publisher-launcher.mjs` 找不到当前版本；
+  用 `node scripts/build-publisher-launcher.mjs` 重新生成了 `DBShell发布工具-0.5.2-轻量版.exe`（53 KB）。
+
+实测覆盖（全部通过）：25 个单元测试；9 个不连库页面自检；5 个 MySQL 页面自检；
+MySQL/SQLite 真回滚 + MariaDB/TiDB 别名；Oracle 26ai Free 的建表/编辑/DDL/导出（`verify-real-edit-ddl.mjs oracle`）；
+Electron 缩放 / Node16 冒烟 / 静默检查 / 更新端到端（源码与 `release/win-unpacked` 打包版各一遍）；
+`npm run dist:dir` + `verify-packaged-multi-db`；发布工具网页端与轻量版启动器。
+Oracle 的 `SUPPLEMENTAL_LOG_DATA_MIN=NO`，LogMiner 回滚按设计返回「不可用 + 开启步骤」，不算失败；
+达梦（无 dmdb）与 SQL Server（无密码）的真实库测试跳过。
+
+## 本次改动（十七，0.5.3 发布）：打包 0.5.3
+
+- 版本号：`package.json` / `package-lock.json` = 0.5.3（`npm version 0.5.3 --no-git-tag-version`）；
+  关于弹窗兜底文案 `AboutDialog.tsx` 的 `FALLBACK_VERSION` 同步成 0.5.3。
+- 打包命令（本机 GitHub 不可达，必须带镜像）：
+
+  ```bash
+  ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/" \
+  ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" \
+  npm run dist:win
+  ```
+
+- 产物：`release/DBShell-0.5.3-setup.exe`（82,226,569 字节，sha256
+  `8e047d41e2e057cd8dfba90a935543b541d9faa0db6ccd93690b32d7817fc9ff`）+ `.blockmap`，
+  2026-12-13 22:11 生成；上一版 `release/DBShell-0.5.2-setup.exe` 保留。
+- 打包核对：`release/win-unpacked/resources/app/package.json` = 0.5.3；
+  内嵌 `dist/assets` 与本地 `dist` 一致（`index-BkONs-cz.js` / `index-D7v29Uzi.css`）。
+- 打包版自检：`node scripts/verify-packaged-multi-db.mjs` 通过；
+  `DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe node scripts/verify-update-electron.mjs`
+  通过（当前 0.5.3 → 假新版本 0.5.4，下载/校验/安装参数/保存模式全过）。
+- 发布工具轻量版重新生成为 `release/publisher/DBShell发布工具-0.5.3-轻量版.exe`（53 KB）。
+- **还没发 Gitee**：`release/latest.json` 待生成（双击「生成更新清单.bat」或
+  `node scripts/publish-update.mjs --interactive`），然后走发布工具上传。
+
+## 本次改动（十八，0.5.3 之后，未发版）：Oracle 用户管理权限降级 + 误授权修复
+
+用户反馈两处报错（截图）：编辑用户时 `ORA-01031: 权限不足`；新建用户时 `ORA-00988`。
+后者已先修（密码必须用双引号 quoted identifier，见 `quotePassword`）。这次把「权限不足」
+一类问题一起修掉，根因有三个：
+
+1. `listUsers` 读 `DBA_USERS` 失败后**又查了一遍 `DBA_USERS`**（回退无效），普通账号必报 ORA-01031。
+2. `getUserGrants` 读 `DBA_SYS_PRIVS` / `DBA_ROLE_PRIVS` 失败直接抛错；前端在权限读不到时
+   又拿 MySQL 的 `FALLBACK_SERVER_PRIVILEGES` 兜底，于是界面显示 10 项（含 `SYSDBA`）让人勾选。
+3. 编辑用户时表单用「该用户已有权限」初始化，保存时把这些权限**全部重新 GRANT**；
+   其中 `GRANT SYSDBA` 普通 DBA 授不了 → 又一条 ORA-01031。
+
+修复：
+
+- `server/drivers/oracle.js`
+  - 新增 `loadUsers`：`DBA_USERS`（带 oracle_maintained）→ `DBA_USERS` 全量 → `ALL_USERS` 逐级回退，
+    回退成功标记 `permissionLimited` + 原因；`listUsers` 返回 `{ users, permissionLimited, limitedReason }`。
+  - 新增 `loadGrants`：`DBA_*` 读不到时，若查的是自己就退回 `USER_SYS_PRIVS` / `USER_ROLE_PRIVS`；
+    查别人则返回 `permissionLimited`（`available.server` 为空），不再抛 ORA-01031。
+  - 新增 `sessionCapabilities`（读 `SESSION_PRIVS` / `SESSION_ROLES` 判断 `canCreateUser` / `canGrant`）；
+    可授予清单固定为 9 项，**不含 SYSDBA**（目标用户已有 SYSDBA 时仍会显示，但不可勾选）。
+  - `executeUserStatements`：逐条执行失败时带上 `executed` / `failedSql`，错误信息写明
+    「前 N 条已执行（用户可能已创建）」，避免只看到一句权限不足。
+- `server/routes/connections.js`：`GET /users` 兼容数组与对象两种返回。
+- `web/src/components/UserManager.tsx`
+  - 列表页显示权限受限提示；权限页在 `permissionLimited` 时显示「当前账号无法读取该用户的权限」，
+    不再渲染勾选框（仍然可以改密码 / 锁定，保存时权限不提交）。
+  - 兜底清单按驱动区分（Oracle / SQL Server / 达梦），不再把 MySQL 权限清单套给 Oracle；
+    目标用户已有但当前账号不能授予的项显示为禁用（灰色）。
+  - `buildPayload` 只提交 `available.server` 里的项，避免每次保存重发 `GRANT SYSDBA`。
+- `server/drivers/dameng.js`、`server/drivers/mssql.js`：同类降级——列表读不到完整信息时标记
+  `permissionLimited`，权限读不到时 `available.server = []`，前端同样禁用勾选。
+- `scripts/test-oracle-driver.mjs`：20 项（新增 5 项：ALL_USERS 回退、DBA_USERS 可读、
+  权限详情降级、可授予清单不含 SYSDBA、部分执行失败信息）。
+
+验证：
+
+- 真库 SYSTEM：`listUsers` 读到 2 个用户、不限权；`getUserGrants('SYSTEM')` 读到 10 项权限，
+  `canGrant=true`，可授予清单 9 项且不含 SYSDBA。
+- 真库低权限账号（临时建 `DBSHELL_VIEWER`，只授 `CREATE SESSION`，验证后已 DROP）：
+  列表标记受限并回退 `ALL_USERS`（37 个用户）；UI 权限页显示「无法读取该用户的权限」，
+  不再出现 ORA-01031 红条；截图 `shots/oracle-users-permissions.png` / `shots/oracle-users-limited.png`。
+- `npx tsc --noEmit`、`npm run build`、`test-oracle-driver`（20）、`test-mssql-driver`（21）、
+  `test-dameng-loader`（4）全过。
+
+> 注意：`dist/` 已按此修复重建，但 **0.5.3 安装包（22:11 生成）不含这些改动**，要带上需重新
+> `npm run dist:win` 出 0.5.4（或重打 0.5.3）。
+
+## 本次改动（十九，0.5.3 之后，未发版）：大 SQL 导入 / 数据库筛选 / 排序规则下拉
+
+用户反馈三项（含截图）：
+
+1. **数据库 SQL 脚本太大导入不了**（弹窗红条 `request entity too large`）
+   - 原因：前端整库导入允许 50MB，但 `server/app.js` 的 `express.json` 上限只有 `4mb`，
+     4MB 以上的脚本在进路由前就被 413 拦下。
+   - 修复：`express.json({ limit: '128mb' })`（前端限制仍是整库 50MB / 单表 20MB，JSON 转义留余量）；
+     413 错误在统一错误处理里转成中文提示「请求内容太大（上限 128MB），请拆分 SQL 脚本或文件后再导入」。
+
+2. **SQL 历史 / 操作审计 / 诊断加数据库筛选**
+   - `server/audit.js`：`queryHistory` 补上 `database` 过滤（之前只有路由传参、函数没用）；
+     `queryHistory` / `queryAudit` 都返回 `databases`（当前时间/类型/连接范围内出现过的库，去重排序），
+     这个候选列表**不受 database/keyword 筛选影响**，切到某个库后其它库仍能选回来。
+   - `web/src/panels/HistoryPanel.tsx` / `AuditPanel.tsx`：工具栏新增「数据库」下拉（全部数据库 + 候选库），
+     选择后请求带 `database`；操作审计表格新增「数据库」列。
+   - `web/src/panels/DiagnosePanel.tsx`：顶部下拉改为带「数据库」标签的筛选，默认当前库，
+     可切「全部数据库」；慢 SQL / 锁请求带 `database`，binlog / 自动回滚仍用连接上下文库。
+   - `server/routes/insight.js`：`resolve()` 区分「没传 database（回退连接默认库）」和
+     「显式传空字符串（不限定数据库，诊断页的『全部数据库』）」。
+   - 各驱动按库过滤：MySQL 慢 SQL `AND db = ?`、锁按 PROCESSLIST/INNODB_TRX 的线程库映射过滤；
+     PostgreSQL 慢 SQL 关联 `pg_database`、锁关联 `pg_locks.database`；
+     SQL Server 慢 SQL 用 `DB_NAME(st.dbid)`、会话取 `DB_NAME(s.database_id)`、锁等待取 `resource_database_id`；
+     Oracle 慢 SQL 按 `parsing_schema_name`、锁按会话用户名过滤；
+     达梦慢 SQL 用 `V$SESSIONS.CURR_SCH` 映射（读不到会话时保持不筛，避免整页空掉），锁按 `CURR_SCH` 过滤。
+
+3. **新建数据库的排序规则改为下拉框**
+   - `server/drivers/mysql.js` 新增 `listCollations()`：查 `information_schema.character_sets` +
+     `information_schema.collations`（MySQL / MariaDB / TiDB 共用）；`/api/connections/:id/collations`
+     返回 `{ charsets, collations }`，`METHOD_LABELS` 补了 `listCollations`。
+   - `web/src/components/DatabaseDialog.tsx`：MySQL 系（mysql / mariadb / tidb）的字符集与排序规则
+     都改为下拉；默认项显示当前字符集的默认排序规则（如 `默认（utf8mb4_0900_ai_ci）`），
+     切换字符集时清空排序规则并按新字符集重算选项；接口失败退回内置常见列表，不会变回输入框。
+     顺手修了 MariaDB / TiDB 之前落到 PostgreSQL 分支（显示编码/Collation 输入框）的问题。
+
+验证：
+
+- `npx tsc --noEmit`、`npm run build`
+- 新增 `scripts/test-audit-database-filter.mjs`（6 项）：历史/审计按库过滤 + 候选库稳定
+- 新增 `scripts/verify-sql-filters-and-collation.mjs`（自带临时服务 + 假 MySQL 接口拦截）：
+  5MB SQL 导入落库、历史/审计/诊断下拉筛选、排序规则下拉与 SQL 预览，共 21 项全过；
+  截图 `shots/verify-sqlfilters-01-history.png` ~ `04-collation.png`
+- 回归：`test-driver-registry` / `test-driver-aliases` / `test-mssql-driver` / `test-oracle-driver` /
+  `test-sqlite-driver` / `test-dameng-loader` / `test-ddl-dialects` / `test-export-tables` /
+  `test-index-ddl` / `test-dump-dialects` / `test-rollback-*` 全部通过
+
+> 注意：`dist/` 已重建；这些改动**不在** 0.5.3 安装包里，需要重新打包才会带上。
+
+## 本次改动（二十，0.5.4 发布）：打包 0.5.4
+
+- 版本号：`npm version 0.5.4 --no-git-tag-version`，`package.json` / `package-lock.json` = 0.5.4；
+  `AboutDialog.tsx` 的 `FALLBACK_VERSION`、AGENTS.md 当前版本同步成 0.5.4。
+- 打包命令（本机 GitHub 不可达，必须带镜像）：
+
+  ```bash
+  ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/" \
+  ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" \
+  npm run dist:win
+  ```
+
+- 产物：`release/DBShell-0.5.4-setup.exe`（82,253,159 字节，sha256
+  `b8d4faaf7bdf36a17ef27ce50c042ce46d2c98c8ba8baf7c882e49021cb46ac1`）+ `.blockmap`（87,554 字节），
+  2026-12-15 08:41 重新生成（覆盖 2026-12-14 的旧 0.5.4 包）；上一版 `release/DBShell-0.5.3-setup.exe` 保留。
+- 打包核对：`release/win-unpacked/resources/app/package.json` = 0.5.4；
+  内嵌 `dist/assets` 与本地 `dist` 一致（`index-D988SQXE.js` / `index-CT7f3RuX.css`）；
+  新增的 `server/sql/content.js`、`server/sql/filter-file.js`、`server/mysql-cli.js` 都在包内。
+- 打包版自检：`node scripts/verify-packaged-multi-db.mjs` 通过；
+  `DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe node scripts/verify-update-electron.mjs`
+  通过（当前 0.5.4 → 假新版本 0.5.5，下载/校验/安装参数/保存模式全过）。
+- 发布工具轻量版重新生成为 `release/publisher/DBShell发布工具-0.5.4-轻量版.exe`（53,760 字节）；
+  `node scripts/verify-publisher-launcher.mjs` 通过。
+- **还没发 Gitee**：`release/latest.json` 仍是旧版本（0.4.2），待生成后按「发布新版本的流程」上传。
 
 ## 本会话完成的改动
 
@@ -759,6 +1192,12 @@ node server/index.js                     # 3001
 node scripts/verify-update-ui.mjs        # 62 项，截图 shots/update-0*.png
 node scripts/verify-update-electron.mjs  # 真 Electron，30 项，截图 shots/update-1*.png
 node scripts/verify-connection-picker.mjs # 新建连接类型选择，25 项，截图 shots/verify-2*.png（需先 build + 起服务）
+node scripts/verify-connection-activate.mjs # 点侧栏连接切换当前连接，自带临时服务（不碰真实配置）
+node scripts/verify-align-and-storage.mjs # 侧栏「＋新建连接」对齐 + 设置数据存储只读展示，自带临时服务
+node scripts/verify-connection-delete.mjs # 删除连接后 connections.json 同步 + 两实例共用数据目录，自带临时服务
+node scripts/test-rollback-core.mjs + test-rollback-{mysql,oracle,dameng,mssql,sqlite}.mjs  # 回滚单测
+node scripts/verify-rollback-ui.mjs     # 自动回滚页 UI，截图 shots/verify-rollback-*.png（需先 build + 起服务）
+node scripts/verify-real-rollback.mjs   # 真库回滚（MySQL/SQLite 免密；Oracle/DM/MSSQL 读环境变量）
 env -u ELECTRON_RUN_AS_NODE npx electron scripts/verify-zoom-shortcuts.cjs  # 视图缩放快捷键，19 项
 # 验证打出来的解包版本身（0.4.3 已跑过，30 项全过）：
 DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe node scripts/verify-update-electron.mjs
@@ -834,3 +1273,491 @@ npm run dist:win
    通过后再考虑给 mac 版补自动更新（现在的更新链路只做了 Windows NSIS）。
 4. 需要复验真库时：`node scripts/verify-real-edit-ddl.mjs mssql|oracle|dameng`
    （密码走环境变量或 `.secrets/db-passwords.json`，脚本自建临时表并 DROP；2026-12-11 已三个库全过）。
+
+## 本次改动（二十一，未发版）：导出 / 导入进度、连接范围、300MB 导入上限
+
+用户反馈：
+1. 导出没有进度，不知道什么时候能导完；并且希望全部导出完才出现文件。
+2. SQL 历史 / 操作审计 / 诊断去掉数据库筛选，窗口右上角用红字显示当前连接。
+3. 导入大小上限前后端统一改成 300MB。
+4. 第一点再加导入进度显示。
+
+实现：
+- **导出任务化**（`server/export-jobs.js`）：新增 `/api/export/jobs` 创建任务、
+  `GET /api/export/jobs/:id` 轮询进度、`GET /api/export/jobs/:id/download` 完成后下载。
+  导出内容先完整写入 `DATA_DIR/export-jobs/*.part`，写完才标 `done`；页面据此显示进度条、
+  当前对象、行数 / 字节数，完成后才触发浏览器保存。整库导出进度按表 / 视图 / 函数 / 触发器计数，
+  单表导出按行（有行数估算时显示百分比）。任务 30 分钟后清理临时文件。
+  - 前端：`web/src/export-job.ts`（轮询 hook + 下载）、`TransferProgress.tsx` 通用进度组件、
+    `ExportDialog` 单表导出向导、`ExportDatabaseDialog` 整库导出弹窗。
+  - 老的 `/api/export`、`/api/export/database` 流式接口保留兼容，但界面不再使用。
+  - `server/dump.js` 增加 `onProgress`（表数据边读边报行数）。
+- **导入进度流**：新增原始文本请求体的 `/api/import/database/stream`、`/api/import/stream`，
+  响应是 NDJSON：`phase`（解析）→ `start` → `progress`（整库按语句、单表 CSV/JSON 按批次）→
+  `result` / `error`。前端 `api.importDatabaseStream` / `api.importDataStream` 解析进度；
+  `ImportDatabaseDialog`、`ImportDialog` 显示进度条并锁定关闭。
+- **300MB**：`server/config.js` 的 `MAX_IMPORT_MB=300`、`web/src/limits.ts` 同值；
+  `express.json` / `express.text` 上限都是 300MB；老的 JSON 导入接口也一起放宽到 300MB。
+  新流程用原始 text body，不再把脚本 JSON 转义一遍，避免大文件再多一层内存。
+- **历史/审计/诊断**：HistoryPanel / AuditPanel 按当前连接（`connectionId`）查询，去掉数据库下拉；
+  DiagnosePanel 去掉数据库下拉，慢 SQL / 锁显式传 `database: ''`（不限定库），binlog / 回滚仍用连接上下文库；
+  三块工具栏右上角都显示 `.tool-connection` 红字「当前连接：xxx」。后端仍保留 `database` 参数（测试不动）。
+
+验证：
+- `npx tsc --noEmit`、`npm run build`
+- `node scripts/verify-sql-filters-and-collation.mjs`：更新为连接过滤 / 红字 / 无数据库下拉，全过
+- `node scripts/test-dump-dialects.mjs`、`test-export-tables.mjs`、`test-audit-database-filter.mjs` 全过
+- 临时脚本验证：SQLite 整库导出任务（进度、完成标记、下载）、单表导出任务、
+  不存在表的失败任务、整库导入进度流、单表 SQL 导入流；MySQL 上验证 1200 行 CSV 分批进度导入 +
+  单表导出任务；浏览器走通整库导出 / 单表导出 / 导入进度弹窗（含 300MB 提示）。
+  - 已固化为 `scripts/test-transfer-jobs.mjs`（导出任务 / 导入进度流 / 300MB 上限）+
+    `scripts/verify-transfer-progress.mjs`（进度弹窗 UI 自检，截图 `shots/verify-transfer-*.png`）。
+
+## 本次改动（二十二，未发版）：导入上限 500MB + 超大 .sql 自动走本机 mysql 命令
+
+用户需求：
+1. 导入大小上限前后端改成 500MB；
+2. 超过 500MB 的导入自动执行 `mysql -u用户名 -p 数据库名 < file.sql`。
+
+结论：**可行，已按这个做**。但有明确边界（不是所有驱动/格式都能走）：
+
+- 只对 **MySQL 协议家族（mysql / mariadb / tidb）** 生效，只支持 **.sql 脚本**；
+  PostgreSQL / SQL Server / Oracle / SQLite / 达梦超限仍只能拆分，CSV / JSON 超限也只能拆分
+  （mysql 命令的 `< file.sql` 导入不了 CSV / JSON）。
+- 文件路径必须是**运行 DBShell 这台机器上的本地绝对路径**：打包后的桌面版（Electron 22）用
+  `<input type=file>` 的 `File.path` 自动带出；浏览器模式（`node server/index.js` + 浏览器）拿不到
+  本地路径，弹窗会出现「本机 SQL 文件路径」输入框让用户手工填绝对路径。
+- 需要这台机器上有 **mysql 命令行客户端**（PATH 里找得到；Windows 还会去 `Program Files` 下
+  MySQL/MariaDB 常见安装目录找；可用 `DBSHELL_MYSQL_CLI` 指定 mysql.exe）。找不到时界面给中文提示。
+- `-p` 是交互式输入密码，批处理里不能这么用（会卡住），所以密码写进临时
+  `--defaults-extra-file`（`[client] password="..."`，导入结束/失败后删除），
+  命令行只带 `--host/--port/--user/--database`，不把密码放进进程参数。
+- 桌面版/本地服务是同一台机器，所以路径和 mysql 客户端都满足；如果把服务放到别的机器上用浏览器访问，
+  路径和客户端就变成服务端机器的，不属于这个工具的常规用法。
+- 命令行导入没有逐条失败清单；失败时把 mysql 的 stderr（最多 4KB）显示在错误框。
+
+实现：
+- **上限 500MB**：`server/config.js` 的 `MAX_IMPORT_MB=500`、`web/src/limits.ts` 同值；
+  `server/app.js` 的 JSON/text body 上限（`IMPORT_BODY_LIMIT`）跟着变 500MB。
+- **新模块 `server/mysql-cli.js`**：
+  - `supportsMysqlCliDriver()`、`buildMysqlCliArgs()`、`mysqlDefaultsFileContent()` 可单测；
+  - `runMysqlCliImport({ conn, database, filePath, stopOnError, onProgress, signal })`：
+    用 `spawn` 直接起 mysql（`shell:false`，Windows `windowsHide`），把文件流 pipe 到 stdin；
+    固定 `--protocol=TCP`、`--default-character-set=utf8mb4`；`stopOnError=false` 时加 `--force`
+    （和整库导入默认「遇错继续」一致），true 时不加（mysql 默认遇错即停）；
+    配置了 SSH 隧道时先 `resolveTarget()` 走本地转发端口；
+    页面断开（`res` 的 close 且响应没结束）时 abort 并 kill 子进程；
+    进度按已喂进 mysql 的字节数报，`percent` 到 99% 封顶，进程退出才算完成；
+    超时不做限制（大文件导入可能几十分钟）。
+  - **坑**：在 `--force` 模式下 mysql 有语句报错也会以 0 退出，只在 stderr 打
+    `ERROR nnnn (xxxxx) at line N: ...`。所以 `runMysqlCliImport()` 同时检查退出码和
+    `mysqlStderrErrorCount(stderr)`，不能只看退出码；否则会把半截失败脚本当成功。
+    错误文案会区分「mysql 命令行导入失败（退出码 N）」和「报告了 SQL 错误（已按「遇错继续」执行后续语句）」。
+  - 临时选项文件放在 `os.tmpdir()/dbshell-mysql-*`，权限 0600，成功/失败/提前退出后都 `rmSync` 删除。
+- **新接口 `POST /api/import/database/cli`**（`server/routes/transfer.js`）：
+  JSON 请求体 `{ connectionId, database?, filePath, stopOnError? }`；校验 connection / 驱动 /
+  `path.isAbsolute` / 文件存在且是普通文件；响应仍是 NDJSON 进度流
+  （`phase` → `start`（totalBytes）→ `progress`（bytes/totalBytes/percent/elapsedMs）→ `result`/`error`），
+  最终 result 带 `mode:'cli', exitCode, bytes, durationMs, database`。
+- **前端**：
+  - `web/src/limits.ts`：500MB + `supportsMysqlCliImport(driver)` / `nativeFilePath(file)` /
+    `formatBytes` / `formatDuration`；
+  - `web/src/api.ts`：抽了 `streamNdjson()`，`streamImport()` 复用它，新增 `importDatabaseCli()`；
+  - `ImportDatabaseDialog`：选文件时先看 `file.size > 500MB`，不读 `file.text()`；
+    MySQL 家族显示 mysql 命令行提示 + 路径输入框（Electron 自动带 `File.path`，浏览器提示手工填），
+    提交走 `/api/import/database/cli`；非 MySQL 家族直接提示拆分；结果显示「用时 / 文件大小」；
+  - `ImportDialog`（单表）：同样的 500MB 分支；只有 `.sql` 能走命令行（以 `stopOnError: true` 提交，
+    保持原本遇错即停）；CSV / JSON 大文件直接提示拆分；
+  - `styles.css`：`.test-result.err span` 加 `white-space: pre-wrap`，mysql stderr 里的多行错误能换行显示。
+- 文档：AGENTS.md 的 300MB 约定替换为 500MB + mysql 命令行边界说明；docs/测试清单.md 同步。
+
+验证（2026-12-15）：
+- `npx tsc --noEmit`、`npm run build`
+- `node scripts/test-transfer-jobs.mjs`：500MB 上限断言通过
+- `node scripts/verify-transfer-progress.mjs`：弹窗显示 500MB，整库导入进度/结果正常
+- `node scripts/verify-cli-import-ui.mjs`（新增，自带临时服务 + 假 MySQL 连接 + 501MB 稀疏文件）：
+  大文件不读内容直接切 mysql 命令行、浏览器模式手工填路径、提交 JSON 请求、进度/完成页显示正常；
+  SQLite 连接大文件提示拆分 —— 全过，截图 `shots/verify-cli-import-*.png`
+- `DBSHELL_TEST_DATA=%APPDATA%\DBShell\dbshell-data node scripts/test-mysql-cli-import.mjs`（新增）：
+  用已保存的本机 MySQL 连接真跑 `cloud.zz_ui_verify_tmp`（临时建表，结束 DROP）：
+  mysql 客户端导入成功、进度事件/结果事件、`stopOnError` 失败报错、`--force` 下出错仍返回 error 且后续语句确实执行、
+  缺失文件/相对路径/非 MySQL 驱动返回 400 —— 全过。
+- 本机 `mysql` 在 PATH（`D:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe`）。
+- 未做：没有超过 500MB 的真实 SQL 文件实跑（用 501MB 稀疏文件验证 UI 分支，用真实小文件 +
+  本机 MySQL 验证执行链路）；本机 Electron 22 单独验证过 `File.path` 在 `http://127.0.0.1` 页面可用
+  （`contextIsolation:true` 下 `input[type=file].files[0].path` 返回真实路径）。
+- **未重新打安装包、未发版**；版本号仍是 0.5.4。
+
+## 本次改动（二十三，未发版）：100MB 上限、导入导出提速、表结构/数据选择
+
+用户需求：
+1. 导入上限从 500MB 改成 100MB；
+2. 按上一轮建议做提速（选定 1+2+3）；
+3. 导出和导入 SQL 文件时可以只选表结构、只选数据、或两者都选，加对应的选择按钮。
+
+实现：
+- **100MB**：`server/config.js` 的 `MAX_IMPORT_MB=100`、`web/src/limits.ts` 同值；
+  >100MB 的 MySQL 系 `.sql` 仍自动走本机 mysql 客户端；≤100MB 的 `.sql` 在 MySQL 系连接上
+  也多了一个「用本机 mysql 客户端导入（更快）」开关（默认关）。
+- **内容选择（结构 / 数据 / 全部）**：
+  - 前端新组件 `web/src/components/ContentModePicker.tsx`（三选一按钮，`all|schema|data`），
+    放在整库导出、单表 SQL 导出、整库导入、单表 SQL 导入四个弹窗；
+  - `web/src/types.ts` 新增 `ContentMode`；`api.ts` 的导入/导出参数都带 `contentMode`。
+  - 服务端 `server/sql/content.js`：`normalizeContentMode` / `classifyStatement` / `filterStatements`。
+    分类：数据=INSERT/REPLACE/UPDATE/DELETE/MERGE/LOAD/COPY/TRUNCATE/CALL；
+    结构=CREATE/ALTER/DROP/RENAME/COMMENT/GRANT/REVOKE/DECLARE（Oracle/达梦的
+    `BEGIN ... EXECUTE IMMEDIATE` 匿名块算结构）；SET/USE/事务/LOCK/SELECT 等上下文两种模式都保留；
+    MySQL `/*!...*/` 可执行注释会拆开按里面关键字分类。
+  - 顺手修了 `server/sql/split.js` 的 `isBlankSql`：原来把 `/*!40101 SET ... */` 这种只有可执行注释的
+    语句判成空白丢掉，现在 MySQL 可执行注释算非空（mysqldump 的 SET 不再丢）。
+  - 导出：`dumpDatabase(..., { contentMode })` 和单表 `writeTableExport(..., contentMode)`；
+    只表结构只写 DROP/CREATE/视图/函数/触发器；只数据只写 INSERT（MySQL 只保留 `USE`，不写 CREATE DATABASE）；
+    单表结构用 `buildTableExportSchema()`。
+  - 导入：页面内用 `filterStatements`；mysql 客户端路径非 all 时用 `filterSqlFile` 流式过滤成临时 SQL，
+    再交给 mysql（临时文件导入结束删除，进度按原始文件大小换算）。
+    `filterSqlFile` 基于 `createSqlLineSplitter`（逐行增量拆分，支持 DELIMITER / 引号 / 注释 / PG $tag$，
+    不把整份大文件读进内存；语句和分隔符分行输出，避免行尾 `--` 注释吃掉分隔符）。
+- **导出 SQL 多行 INSERT**：`server/transfer.js` 的 `createWriter('sql').rows()`；
+  MySQL/PG/MSSQL/SQLite 合并成多行 `INSERT`（每批默认 500 行），Oracle/达梦保持单行；
+  表名和列清单在 writer 创建时预计算（原来每行重拼两次）；整库/单表导出都用 `writer.rows()`。
+  `test-sql-content.mjs` 锁住。
+- **整体事务开关**：两个导入弹窗的 SQL 模式都有（默认关）；整体事务下遇错即停并回滚。
+  - 页面内：`executeImportStatements({ transaction:true })` 用 BEGIN/COMMIT/ROLLBACK，任一失败回滚，
+    结果带 `rolledBack` / `committed`；
+  - mysql 客户端：`--init-command=SET autocommit=0` + 文件末尾追加 `DELIMITER ;` / `COMMIT;`，
+    不加 `--force`；失败时 mysql 退出、连接关闭回滚未提交事务（错误提示带「整体事务未提交…」）。
+    实测过 START TRANSACTION 在 DDL 隐式提交后会让 DDL 之后的 INSERT 也变成自动提交，
+    所以改成 session 级 `SET autocommit=0`：DDL 本身回滚不了，但 DDL 之后的 DML 仍能回滚。
+  - 界面提示：MySQL 系 DDL 会隐式提交，脚本里自带 COMMIT/ROLLBACK 会打断事务。
+- **其他小修**：
+  - 导出弹窗 `ExportDatabaseDialog` 不再打开即自动开始，先选内容再点「开始导出」；
+  - 单表导出向导选 SQL 格式时显示内容选择；单表 SQL 导入向导也显示内容选择和整体事务；
+  - mysql 客户端导入会跳过 UTF-8 BOM（读取时从第 3 字节开始，否则 mysql 可能把 BOM 当 SQL）；
+  - `server/routes/transfer.js` 的 `/import`、`/import/database`、`/import/database/stream`、`/import/stream`
+    都接 `contentMode` / `transaction`（legacy 接口不传时默认 all / false）；
+  - 测试相关：`test-transfer-jobs` 增加导出/导入内容模式、整体事务；`test-mysql-cli-import` 增加
+    CLI 内容过滤、整体事务、BOM；新增 `test-sql-content`；新增/更新 `verify-cli-import-ui` 与
+    `verify-transfer-progress` 的 UI 断言；`test-dump-dialects` 增加内容模式和单表结构用例。
+
+验证（2026-12-15）：
+- `npx tsc --noEmit`、`npm run build`
+- `node scripts/test-sql-content.mjs`（11 项）；`node scripts/test-dump-dialects.mjs`（10 项）；
+  `node scripts/test-export-tables.mjs`（7 项）；`node scripts/split-test.mjs`（8 项）
+- `node scripts/test-transfer-jobs.mjs`（导出内容 / 导入内容 / 整体事务 / 100MB 上限）
+- `DBSHELL_TEST_DATA=%APPDATA%\DBShell\dbshell-data node scripts/test-mysql-cli-import.mjs`：
+  用已保存的本机 MySQL 连接（`cloud.zz_ui_verify_tmp` 临时表，结束 DROP）跑真 mysql 客户端：
+  含只表结构/只数据过滤、整体事务失败回滚/成功提交、BOM 文件；全部通过。
+- `node scripts/verify-transfer-progress.mjs`、`node scripts/verify-cli-import-ui.mjs`：
+  导出弹窗先选后导、内容选择、101MB 稀疏文件自动 CLI、小文件手动勾选 CLI、整体事务勾选、SQLite 提示；全部通过。
+- `node scripts/verify-sql-filters-and-collation.mjs`：legacy 导入接口回归通过。
+- 2026-12-15 08:41 重新打包为 `release/DBShell-0.5.4-setup.exe`（82,253,159 字节，sha256
+  `b8d4faaf7bdf36a17ef27ce50c042ce46d2c98c8ba8baf7c882e49021cb46ac1`）+ `.blockmap`（87,554 字节），
+  覆盖旧 0.5.4 包；版本号仍是 0.5.4。打包版自检 `verify-packaged-multi-db.mjs` 通过；
+  `DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe node scripts/verify-update-electron.mjs` 通过。
+  `release/latest.json` 没动（仍是旧版本），未发版。
+- 已知边界：Oracle/达梦多行 INSERT 仍按单行；`--force` + 整体事务不可组合（整体事务强制遇错即停）；
+  命令行导入的失败明细仍只有 stderr；100MB 以内的页面内导入仍会把文件读进内存。
+
+## 本次改动（二十四，未发版）：侧栏自动加载 / 右键连接菜单 / 搜索刷新 / 复制到表中
+
+用户需求：
+1. 每次进入都要手动点「刷新库列表」才出现数据库和表；
+2. 右击数据库连接也要显示「…」按钮那份菜单；
+3. 搜索表之后，删除表、新增表等操作左边列表不会更新；
+4. 表编辑按钮那一行加「复制到表中」按钮：选目标表，把选中的行复制进去；删掉最右边的 CSV 按钮。
+
+实现：
+- **侧栏自动加载**（`web/src/components/Sidebar.tsx`）：原来只在 `activeConnId` 变化时读库列表，
+  点开别的连接的箭头会永远停在「正在读取数据库列表…」。现在把所有已展开的连接收集成
+  `openConnIds`，用 effect 逐个 `onLoadDatabases(id)`（已加载/加载中会被 App 里的 guard 跳过）；
+  展开库后自动读表是原有逻辑，未动。
+- **右键连接菜单**：`openConnMenu(conn, x, y)` 改成收坐标；`…` 按钮用按钮矩形算位置，
+  连接行 `onContextMenu` 用鼠标坐标，右键与按钮菜单项完全一致。
+- **搜索结果刷新**：
+  - 搜索 effect 的依赖加上 `refreshSignal`，建表/删表/复制表/索引/清空/改连接/导入 SQL 后重查；
+  - `App.tsx` 新增 `isDdlSql()`：在 SQL 编辑器里执行成功 DDL（CREATE/ALTER/DROP/RENAME/TRUNCATE，
+    整体事务回滚则不算）时 `setRefreshSignal(+1)` + `loadDatabases(connId, true)`；
+  - `ImportDatabaseDialog` 的 `onDone` 也 bump `refreshSignal`（SQL 导入可能建表/删表）。
+- **复制到表中**：
+  - 后端 `POST /api/rows/insert-many`（`server/routes/rows.js`）：`{ connectionId, database, schema,
+    table, columns, rows }`，columns 与每行值一一对应、值全走绑定参数；上限 5000 行；
+    实际导出了 `bulkInsert` 的驱动（MySQL / MariaDB / TiDB / PostgreSQL）走一个事务的多值 INSERT，
+    其它驱动逐行走 `driver.insertRow`。注意 `getDriver()` 的 Proxy 会把没实现的方法补成 501 兜底，
+    所以用 `hasOwnProperty(driver, 'bulkInsert')` 判断（`typeof` 永远是真）。失败时中文报错带
+    「第 N 行插入失败（前 M 行已写入）」，并写审计 `op: insert`（只留前 3 行 sample）。
+  - 前端新组件 `web/src/components/CopyRowsDialog.tsx`：Modal 里选当前库的表（过滤掉视图，
+    可搜索/刷新），选中后读目标表列，按列名（先精确再大小写不敏感）匹配来源列，显示将写入/忽略的列；
+    无同名/无目标表时禁用「复制 N 行」。
+  - `ResultPane.tsx`：`resultButtons` 删掉 CSV 按钮（`exportRows` / `downloadCsv` 引用一并删掉），
+    新增「复制到表中」按钮（有选中的行就只用选中的，没选就是全部行；选中的只有未保存新行时 toast 提示）；
+    新增可选 prop `onRowsCopied`。
+  - `App.tsx`：`onRowsCopied` 里 bump `refreshSignal`，并重跑已打开的目标表标签（马上看到新行）。
+  - 样式：`styles.css` 末尾 `.copy-rows-summary` / `.copy-target-*` / `.copy-map*`（弹窗宽 560）。
+- 测试：新增 `scripts/verify-sidebar-copy-rows.mjs`（自带临时服务 + 两个 SQLite 连接）——
+  非当前连接点箭头自动出库/表、右键连接菜单 6 项、搜索中 CREATE 后结果出现新表、右键删表后结果消失、
+  CSV 按钮不存在、复制到表中（选中 2 行 → 列名映射 → 写入 dst_a 且忽略多余列）、目标表标签自动刷新。
+
+验证（2026-12-15）：
+- `npx tsc --noEmit`、`npm run build`
+- `node scripts/verify-sidebar-copy-rows.mjs`（新增，全过，截图 `shots/verify-sidebar-copy-rows*.png`）
+- `node scripts/verify-connection-activate.mjs`、`node scripts/verify-align-and-storage.mjs`、
+  `node scripts/verify-sqlite-ui.mjs`、`node scripts/verify-table-filter.mjs`（全过）
+- 用本机 MySQL 临时表 `cloud.zz_ui_verify_tmp` 单独调过 `/api/rows/insert-many`：
+  3 行多值 INSERT 成功；重复主键整批回滚（count 不变）；行值个数不对返回 400；结束已 DROP。
+- **未重新打安装包、未发版**；版本号仍是 0.5.4。
+
+## 本次改动（二十五，未发版）：表数据页去掉 200 行预览限制
+
+用户反馈：把 `检验子项.csv` 转成的 SQL 导入后（青山体检 / `lyhms` / `hm_tgt`，新增 246 行，
+id 100305–100550，整表 926 行），DBShell 里看不到新数据；原因是表「数据」页固定
+`SELECT ... LIMIT 200`（无 ORDER BY，按主键顺序取前 200 行），新数据 id 很大排在后面。
+用户要求：不要这个限制，直接显示所有数据。
+
+实现：
+- `web/src/api.ts` 的 `buildPreviewSql`：`limit` 参数改为可选，不传/传 0 就不拼
+  LIMIT（MySQL/SQLite/PG 等）、`TOP n`（SQL Server）或 `ROWNUM <= n` 外壳（Oracle/达梦）；
+  传了正数仍按原样加限制（保留给后续分页用）。
+- `web/src/App.tsx`：表标签的打开 / 刷新 / 过滤查询都不再传 `200`；
+  `openTableTab` 的 `buildPreviewSql(...)` 调用本来就没传 limit，现在直接变成取全表。
+- 服务端没有任何改动：表数据页现在走普通 `SELECT *`，仍受全局单次查询行数保护
+  （`server/config.js` 的 `MAX_ROWS` 默认 5000，`DBSHELL_MAX_ROWS` 可调，最大 50000；
+  `routes/query.js` 的 `MAX_TOTAL_ROWS=20000` 封顶），超过时仍是原有的截断提示条。
+  hm_tgt 的 926 行、一般字典表都能完整显示。
+- 新增 `scripts/verify-table-all-rows.mjs`（自带临时服务 + 350 行 SQLite 表）：
+  请求里表预览 SQL 不含 LIMIT、状态栏 350 行、滚到底能看到第 350 行、过滤栏仍能筛出 10 行。
+
+验证（2026-12-15）：
+- `npx tsc --noEmit`、`npm run build`
+- `node scripts/verify-table-all-rows.mjs`（新增，全过）
+- `node scripts/verify-sidebar-copy-rows.mjs`、`node scripts/verify-table-filter.mjs` 回归通过
+- 用真实数据（青山体检 / `lyhms` / `hm_tgt`，926 行）打开表数据页确认整表加载、滚到第 926 行、无截断提示。
+- 2026-12-15 13:35 用 `npm run dist:win`（带 npmmirror 镜像）打成
+  `release/DBShell-0.5.4-setup.exe`（82,255,664 字节，sha256
+  `24b46dad9525ffc0725b05a4871917db100f097b1d431ff495aacf3f622770ef`）+ `.blockmap`（87,611 字节）；
+  `release/win-unpacked/resources/app/package.json` 版本 0.5.4，打包内 dist 哈希与工作区 dist 一致；
+  `node scripts/verify-packaged-multi-db.mjs` 通过。**未发版**（`release/latest.json` 没动）。
+
+## 本次改动（二十六，未发版）：「复制到表中」可切换目标库
+
+用户反馈：希望把 `lyhms` 库里选中的行复制到同一个连接里 `lyqms` 库的表里。
+
+- 后端 `POST /api/rows/insert-many` 本来就收 `database` + `schema`，`resolveTarget` 直接透传，
+  MySQL / PostgreSQL 的 `bulkInsert` / `insertRow` 都按 `body.database` 取连接池，
+  所以缺的只是前端入口。
+- `web/src/components/CopyRowsDialog.tsx`：
+  - 新增「目标库」下拉（`data-action="copy-target-database"`）：进弹窗时用
+    `api.listDatabases(connectionId)` 读取同一个连接里的库，默认当前库（来源库）；当前库不在返回里
+    也会补进去；读库列表失败时退回只显示当前库，并在旁边给出提示。
+  - 目标表列表、目标表列读取、`insert-many` 的 `database` 全部改用目标库；切换目标库会清掉
+    已选中的目标表和列映射。
+  - `onDone` 增加 `database`；`web/src/components/ResultPane.tsx` 把目标库透传给 `onRowsCopied`，
+    App 里「已打开的目标表标签自动刷新」按 `connectionId + 目标库 + 表名` 匹配。
+  - 跨库时 toast 显示 `目标库.表名`；样式在 `web/src/styles.css` 的 `.copy-target-database*`。
+- 验证：`scripts/verify-sidebar-copy-rows.mjs` 增加第 5 组。SQLite 没有多库，测试里拦截
+  `/api/connections/:id/databases` 的响应补一个假库 `other`，验证下拉出现它、切库后
+  `/tables` 请求带 `database=other`、`insert-many` 的 body 里 `database` 也是 `other`、
+  行仍按列名写进目标表（临时 SQLite 文件，不碰真实库）。截图见
+  `shots/verify-sidebar-copy-rows-dialog.png`。
+- 验证命令：`npx tsc --noEmit`、`npm run build`、`node scripts/verify-sidebar-copy-rows.mjs`（全过）。
+- **未重新打安装包、未发版**；版本号仍是 0.5.4。
+
+## 本次改动（二十七，未发版）：启动不自动打开第一个连接
+
+用户要求：1）「复制到表中」的目标库默认为当前库；2）软件打开时不要默认打开第一个连接。
+
+- 第 1 点本来就按这个实现：`CopyRowsDialog` 的 `targetDatabase` 初始值是来源标签页的
+  `database`（当前库），每次重新打开弹窗都会重新按当前库初始化；切换目标库后只是本次会话内生效。
+  `verify-sidebar-copy-rows.mjs` 的第 5 组断言了「目标库默认是来源库 main」，也是在前一次弹窗
+  关掉后重新打开时验证的。
+- 第 2 点改 `web/src/App.tsx` 的 `loadConnections`：原来 `activeConnId` 为空时会兜底选
+  `connections[0]`，而 Sidebar 的 effect 又会在 `activeConnId` 变化时自动展开该连接并读库，
+  所以一启动就打开第一条连接。现在只在「之前选中的连接还存在」时才保留 `activeConnId`，
+  否则保持 `null`：启动时侧栏所有连接都折叠、没有高亮连接、不读库；点连接/标签后才成为当前连接。
+  `handleSaved` 新建/编辑连接后仍然会主动 `focusConnection`，不受影响。
+- 测试同步：
+  - `scripts/verify-sidebar-copy-rows.mjs` 新增第 0 组：启动时没有 `.conn-row.active`、
+    树里没有任何 `db` 节点；随后显式点连接 A 再验证自动加载/展开逻辑。
+  - `scripts/verify-table-all-rows.mjs` 等测试原来依赖「启动自动展开第一条连接」，改成先
+    `click('.conn-row')` 再展开库。
+  - `verify-connection-activate.mjs` 本来就先点连接，无需改。
+- 验证：`npx tsc --noEmit`、`npm run build`、
+  `node scripts/verify-sidebar-copy-rows.mjs`、`node scripts/verify-table-all-rows.mjs`、
+  `node scripts/verify-connection-activate.mjs`（全过）。
+- **未重新打安装包、未发版**；版本号仍是 0.5.4。
+
+## 本次改动（二十八，0.5.5 打包）：打包 0.5.5
+
+- 版本号：`npm version 0.5.5 --no-git-tag-version`，`package.json` / `package-lock.json` = 0.5.5；
+  `AboutDialog.tsx` 的 `FALLBACK_VERSION`、AGENTS.md 当前版本同步成 0.5.5。
+- 打包命令（带 npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`、
+  `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`、`npm run dist:win`。
+- 产物：`release/DBShell-0.5.5-setup.exe`（82,256,030 字节，sha256
+  `0521b17aa89e270526ebbe8cc47b2a9afcfacaa04b049e4fccc2bda3f27e90df`）+
+  `release/DBShell-0.5.5-setup.exe.blockmap`（87,469 字节）；旧的 0.5.4 安装包保留。
+- 含 0.5.4 之后的改动：
+  - 「复制到表中」可选择同一连接里的其它目标库（默认当前库）；
+  - 启动不再默认选中/展开第一条连接；
+  - 上一版 0.5.4 的所有内容（目标库切换依赖的 `insert-many` 接口、侧栏自动加载、表数据页整表显示等）。
+- 打包核对：`release/win-unpacked/resources/app/package.json` 版本 0.5.5；打包内
+  `dist/assets/index-DK58LntW.js`（944,937 字节）与 `index-DthjM-Dy.css`（74,857 字节）
+  与工作区 `dist/assets` 一致；`node scripts/verify-packaged-multi-db.mjs` 通过。
+- 验证：`npx tsc --noEmit`、`npm run build` 通过；打包前跑过
+  `verify-sidebar-copy-rows.mjs`、`verify-table-all-rows.mjs`、`verify-connection-activate.mjs` 全过。
+- **未发 Gitee**：`release/latest.json` 尚未生成（`npm run publish-update` / 发布工具待用）。
+
+## 本次改动（二十九，未发版）：结构列区可调 / 视图私有注释 / 标签栏溢出
+
+用户反馈三点：结构页「列」不要固定高度；视图要能加本机私有注释列和视图注释名并在侧栏显示；
+标签开太多时后面内容完全看不到。
+
+- 结构页列区（`StructurePanel.tsx`、`styles.css`）：
+  - `.struct-columns-wrap` 不再固定 `max-height: 360px`，默认高度随内容完整展开；也可拖底部
+    `.struct-height-resizer`（`data-action="resize-structure-columns"`）在 120–4000 之间调整；
+    拖动的高度按对象存
+    `localStorage` 的 `dbshell.structure-columns-height.v1:<conn>:<db>:<schema>:<table>`；
+    双击手柄清除记录恢复自动高度。列宽拖动保留，视图的「私有注释」列也可拖宽。
+- 视图私有注释（`web/src/view-annotations.ts`、`StructurePanel.tsx`、`Sidebar.tsx`）：
+  - 只对本机可见、不写数据库：桌面版存 `DBSHELL_DATA/view-annotations.json`
+    （`desktop/main.cjs` 的 `dbshell:view-annotations:get/set` IPC + `desktop/preload.cjs` 暴露
+    `getViewAnnotations` / `setViewAnnotation`），浏览器版存 `localStorage`
+    `dbshell.view-annotations.v1`。键 = `JSON.stringify([connectionId, database, schema, view])`。
+  - 结构页视图属性有「视图注释名」输入框（`data-action="view-private-alias"`），
+    列列表最后新增「私有注释」列（`data-view-column-note="列名"`）；只有 `detail.type === 'view'`
+    才显示。侧栏视图名后显示 `tree-private-alias`。旧版 preload / 测试桩没有注释接口时自动回退
+    到浏览器本地存储（`annotationDesktopApi()`），不会让界面崩。
+  - 设置 → 数据存储的关键文件新增桌面版 `view-annotations.json`（`server/routes/journal.js`、
+    `SettingsDialog.tsx`）。
+- 标签栏（`App.tsx`、`styles.css`）：
+  - `.tabbar-scroll` 横向溢出时（ResizeObserver + 窗口 resize 检测）右侧显示左右翻页和「全部标签」
+    菜单（`Menu` 列出全部 tab，点击切换）；当前激活标签切换/新建标签后自动滚入视野。
+  - `.tab-plus` 从滚动区移到 `.tabbar-actions`，标签多时「新建查询」不会被挤出视野。
+  - 标签溢出时隐藏滚动条但仍可横向滚动；右键关闭、拖拽排序、关闭全部行为保持原样。
+- 自检：
+  - `scripts/verify-sidebar-copy-rows.mjs` 第 6、7 组新增：列区拖动高度、视图私有注释写入
+    localStorage/侧栏显示/刷新后仍在、标签溢出控件和全部标签菜单、激活标签可见；
+    截图 `shots/verify-view-private-annotation.png`、`shots/verify-sidebar-copy-rows.png`。
+  - 新增 `scripts/verify-view-annotations-desktop.mjs`：真实 Electron 临时数据目录 → preload
+    写入 → 检查 `view-annotations.json` → 杀掉进程重启 → 再读回，验证随机端口/重启后不丢。
+  - 验证：`npx tsc --noEmit`、`npm run build`、上述两个验证脚本、
+    `node scripts/verify-align-and-storage.mjs` 全过。
+- 这三项改动已在 2026-12-17 16:35 重新打包进 0.5.5（覆盖 15:14 的旧 0.5.5 包，见「本次改动（三十）」）；
+  版本号仍是 0.5.5。
+
+## 本次改动（三十，0.5.5 重打包）：把结构 / 视图注释 / 标签栏改动打进 0.5.5
+- 版本号保持 0.5.5（用户要求按 0.5.5 重新打包）；`package.json` / `package-lock.json` 未改动。
+- 打包命令（npmmirror 镜像）：`npm run dist:win`。
+- 产物：`release/DBShell-0.5.5-setup.exe`（82,258,109 字节，sha256
+  `57f134a82d58a8d24d8b672d92f37f95c62b9da8a4b08ae48c75e4a50a033950`）+
+  `.blockmap`（87,474 字节），覆盖了 2026-12-17 15:14 的旧 0.5.5 包；`release/latest.yml` 已自动更新为 0.5.5。
+- 包含本次 0.5.5 重打前的全部改动：目标库切换、启动不自动打开第一条连接、结构列区自动/可调高度、
+  视图私有注释（桌面版 `view-annotations.json` / 浏览器 localStorage，不写数据库）、
+  标签栏溢出导航（左右翻页、全部标签菜单、激活标签自动可见、「+」固定在操作区）、
+  `verify-sidebar-copy-rows` 新增的列区/注释/标签断言。
+- 打包核对：`release/win-unpacked/resources/app/package.json` 版本 0.5.5；打包内
+  `dist/assets/index-BTo0MWFH.js`（951,457 字节）与 `index-DBPwpiB4.css`（76,086 字节）与工作区一致；
+  `node scripts/verify-packaged-multi-db.mjs` 通过。
+- 验证：`npx tsc --noEmit`、`npm run build`、`verify-sidebar-copy-rows.mjs`（新增「+」不被挤掉断言）、
+  `verify-align-and-storage.mjs`、`verify-view-annotations-desktop.mjs` 全过。
+- **未发 Gitee**：`release/latest.json` 尚未生成；本次只重打了 Windows 安装包，未改版本号。
+
+## 本次改动（三十一，未发版）：导入文件转换
+
+需求：顶栏加「导入文件转换」，传入类似 `病理部位.xlsx` 的文件，按所选工作表和转换类型生成对应文件。
+用户确认：先做 SQL / CSV / JSON / Excel 四种；处理方式三选一——生成后直接导入数据库、生成文件、
+生成可复制数据库插入语句——**SQL 目标显示三种，其他目标只显示前两种**；生成文件时弹保存框；
+兼容 `.xls`；直接导入**只写已有表**，不自动建表。
+
+实现：
+- 顶栏（`web/src/App.tsx`）新增常驻入口 `data-action="open-convert"`，不依赖连接/能力；
+  弹窗 `web/src/components/ConvertDialog.tsx` 一次完成：选文件（`.xlsx/.xls/.xlsm/.csv/.tsv/.json`，
+  单文件 50MB）→ 选工作表 / 表头行（自动识别，可手动改 / 无表头）→ 列（改列名、勾选、类型自动/文本/
+  数字/日期；无表头列默认不勾选）→ 前 20 行预览 → 目标格式 → 处理方式。
+- 服务端 `server/convert.js`：解析与输出核心。xls/xlsx/xlsm 用 SheetJS CE 0.20.3 读
+  （`package.json` 的 `xlsx` 是官方 tarball `https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`，
+  不用 npm 上的 0.18.5）；CSV/TSV 用 `parseCsv`、JSON 用 `parseJson`（要求对象数组或 `{ rows }`）；
+  输出复用 `transfer.js` 的 `createWriter`（SQL 方言、CSV 引号与 BOM、JSON、XLSX）。
+  日期按 SheetJS 的 UTC 字段格式化（`formatDateValue`）；`048` 这类前导零数值/文本保留为字符串；
+  空行过滤、无表头列名 `col_N`、重名列按 `名字_2` 去重；表头行以上忽略；空工作表标记为空。
+  单表有效数据上限 10 万行、500 列；支持 `auto/text/number/date` 列类型覆盖。
+- 路由 `server/routes/convert.js`（挂在 `/api`）：
+  - `POST /api/convert/uploads?fileName=...`（`application/octet-stream` 原始二进制，50MB 上限）；
+    只在内存里缓存解析后的工作簿 30 分钟（最多 8 个），不往数据目录写副本。
+  - `POST /api/convert/preview`：`{ uploadId, sheet, headerRow }` → 列定义、前 20 行、行数。
+  - `POST /api/convert/run`：`delivery=file` 返回文件字节（`Content-Disposition`），
+    `delivery=content` 返回 SQL 文本（复制用，xlsx 不支持），`delivery=rows` 返回规范化列名与值。
+  - `server/app.js` 挂路由；413 对 `/api/convert` 给「文件太大（上限 50MB），请拆分后再转换」。
+- 处理方式：
+  - **生成文件**：点击「转换并保存…」先在用户手势里弹保存框——桌面走新增 IPC
+    `desktop/main.cjs` `dbshell:convert:choose-save-path`（系统保存框，返回一次性 token，
+    10 分钟过期）/ `dbshell:convert:write-save-file`（只允许写 token 对应路径，base64 内容写入）；
+    preload 暴露 `chooseConvertSavePath` / `writeConvertFile`（`desktop/preload.cjs`、
+    `web/src/desktop-api.ts`）。浏览器用 `showSaveFilePicker`（`web/src/convert-save.ts`），
+    不支持时退回浏览器下载。默认文件名 `<源文件名>_<工作表>.<ext>`，默认目录为源文件所在目录（桌面）。
+    取消保存框直接返回，不发起转换；同名覆盖由系统保存框确认。
+  - **生成后直接导入数据库**：目标选连接 / 数据库 / 已有表（`listDatabases` / `listTables` /
+    `listColumns`），按列名匹配目标表列并给出 ok/warn 标记；直接导入走
+    `POST /api/rows/insert-many`（每批 5000 行，`api.insertManyRows`；MySQL/PG 走 bulkInsert，
+    其他驱动逐行 insertRow）。PostgreSQL / Oracle / 达梦按大小写敏感匹配目标列名，其余不区分。
+    不建表；不保存文件；导入中显示进度，成功后刷已打开的目标表标签（`App.tsx` 的 `onImported`）。
+  - **生成可复制数据库插入语句**：仅 SQL 目标显示；生成后弹「数据库插入语句」窗口显示完整 SQL，
+    「复制全部」写入剪贴板；支持选择方言（MySQL/MariaDB/TiDB、PostgreSQL、SQL Server、Oracle、
+    达梦、SQLite）和表名；只生成 INSERT（不推导 CREATE TABLE）。
+- 其他：`web/src/types.ts` 新增转换类型；`api.ts` 新增 5 个转换方法；`limits.ts` 加 50MB 常量；
+  `styles.css` 加 `.convert-*` 样式。
+
+验证（2026-12-17）：
+- `npx tsc --noEmit`、`npm run build` 通过。
+- 新增 `scripts/test-file-convert.mjs`：74 项检查全过（核心 + 接口）；覆盖 xlsx/xls 读取、
+  CSV/JSON 输入、表头自动识别（标题行后第 2 行）、首列无表头、`048` 前导零、日期/引号/换行、
+  MySQL/PG/SQL Server/Oracle 方言 SQL、CSV BOM/转义、JSON、XLSX 往返、列类型覆盖、
+  错误路径；接口上传/预览/文件/文本/rows 与 SQLite 直接导入 100 行（含 048 校验）。
+- 新增 `scripts/verify-file-convert-ui.mjs`（无头 Chrome、自带临时服务 + 临时 SQLite）：
+  无连接入口可用、SQL 三种/CSV 两种处理方式、无连接禁用直接导入、xlsx 与 xls 上传、工作表切换、
+  表头自动识别、无表头列默认不勾选、预览 048、直接导入已有表（查库 100 行、048 存在）、
+  PostgreSQL 方言复制 SQL（剪贴板）、模拟保存框保存 SQL/CSV 与取消保存——37 项全过；
+  截图 `shots/verify-file-convert-*.png`。
+- 新增 `scripts/verify-file-convert-desktop.mjs`（真 Electron + 临时数据目录）：
+  preload 暴露两个保存接口、无效 token 的 IPC 写入返回失败、桌面页面有入口——5 项全过。
+- `scripts/compat-node16.cjs` 增加转换冒烟：Electron 22 / Node 16 下 xlsx 与 xls 都能解析并生成 SQL。
+- 用本机真实文件抽查表头识别：`病理部位.xlsx`（病理部位 / 国家 / 数坤套餐等）自动识别结果正确：
+  `病理部位.xlsx` Sheet1 为 100 行（首列无表头）、Sheet2 为空；带标题行的工作表识别到第 2 或第 4 行表头。
+- 该功能已在 2026-12-17 20:31 重打进 0.5.5 安装包（见本次改动（三十二））；仍未发版、未更新 Gitee。
+
+已知限制：xls 只读不写；一次只处理一个工作表（多表请逐个转换）；不生成 CREATE TABLE；
+直接导入目标表必须已存在；JSON 输入只支持对象数组或 `{ rows }`；浏览器没有
+File System Access API 时只能用浏览器下载（桌面版始终走系统保存框）。
+`xlsx` 依赖指向 SheetJS 官方 CDN 的 tarball，重新 `npm install` / `npm ci` 时需要能访问
+`https://cdn.sheetjs.com`；离线环境需保留 npm 缓存或把该包 vendoring。
+
+## 本次改动（三十二，0.5.5 重打包）：把导入文件转换打进 0.5.5
+
+用户要求「打包成 0.5.5」：版本号保持 0.5.5，不升版本、不改 package.json / package-lock.json 的版本字段；
+把当前工作区（含导入文件转换）重新打成安装包，覆盖 16:35 的旧 0.5.5 包。
+
+- 打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`
+  `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` `npm run dist:win`
+  （`npm run build` + `electron-builder --win nsis`）。
+- 产物：`release/DBShell-0.5.5-setup.exe`（83,563,903 字节，sha256
+  `f2d2e7be9fa36262174c23cba2f7ac3fdcde83e19fb4b8df893e0728f6c00c90`）+
+  `release/DBShell-0.5.5-setup.exe.blockmap`（88,753 字节，sha256
+  `51f769cc32e7588e8fff7d0228a03fdd918149c47f2bac5fd39d3c0a9ed9730e`）；
+  2026-12-17 20:31 生成，覆盖 16:35 的旧 0.5.5 包。
+- 包含内容：导入文件转换（`server/convert.js` / `server/routes/convert.js` / `ConvertDialog.tsx`、
+  桌面保存框 IPC、`xlsx` 依赖）以及此前 16:35 包里的目标库切换、启动不自动打开第一条连接、
+  结构列区可调高度、视图私有注释、标签栏溢出导航与「+」固定等。
+- 打包核对：`release/win-unpacked/resources/app/package.json` 版本 0.5.5 且依赖含 `xlsx`；
+  包内 `node_modules/xlsx`、`server/convert.js`、`server/routes/convert.js` 都存在；
+  包内 `dist/assets/index-BN9gOO6j.css`（79,038 字节）与 `index-Cy72PAp1.js`（976,926 字节）
+  和工作区 `dist/assets` 一致。
+- 验证：
+  - `node scripts/verify-packaged-multi-db.mjs` 全部通过（打包版 8 种类型页、达梦入口）。
+  - 新增 `scripts/verify-packaged-convert.mjs`：启动 `release/win-unpacked/DBShell.exe`（临时数据目录），
+    通过打包版内部服务上传 xlsx → 预览（100 行、保留 `048`）→ 生成 SQL，并通过 CDP 确认页面有
+    「导入转换」入口、能打开弹窗、preload 保存桥存在、无效 token 的写入 IPC 返回失败——7 项全过。
+  - 开发版回归（打包前）：`npx tsc --noEmit`、`npm run build`、`test-file-convert.mjs`（74 项）、
+    `verify-file-convert-ui.mjs`（37 项）、`verify-file-convert-desktop.mjs`（5 项）、
+    `test-transfer-jobs.mjs`、`verify-transfer-progress.mjs`、`verify-sidebar-copy-rows.mjs`、
+    `verify-align-and-storage.mjs`、`scripts/compat-node16.cjs` 全部通过。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成；版本号仍是 0.5.5。

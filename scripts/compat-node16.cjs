@@ -66,6 +66,45 @@ async function main() {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 
+  // 导入文件转换：SheetJS 读 xlsx / xls + 生成 SQL，打包后服务端实际跑在 Node 16
+  const XLSX = await import('xlsx')
+  const convert = await import('../server/convert.js')
+  const book = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      ['', 'CODE', 'NAME'],
+      [1, '048', '涎腺'],
+      [2, '002', '网膜'],
+    ]),
+    'Sheet1',
+  )
+  for (const [fileName, bookType] of [
+    ['compat.xlsx', 'xlsx'],
+    ['compat.xls', 'biff8'],
+  ]) {
+    const buffer = XLSX.write(book, { type: 'buffer', bookType })
+    const upload = convert.parseUploadFile(fileName, buffer)
+    const preview = convert.previewUpload(upload, { sheetName: 'Sheet1', headerRow: 'auto' })
+    assert.equal(preview.totalRows, 2)
+    assert.equal(preview.previewRows[0][1], '048')
+    const sql = convert.runConversion(upload, {
+      sheet: 'Sheet1',
+      headerRow: 'auto',
+      columns: preview.columns.map((column) => ({
+        index: column.index,
+        name: column.name,
+        type: 'auto',
+        include: column.hasHeader,
+      })),
+      format: 'sql',
+      table: 'compat',
+      dialect: 'mysql',
+    })
+    assert.ok(sql.content.includes("('048', '涎腺')"))
+  }
+  console.log('   ✓ 导入文件转换（xlsx / xls → SQL）在 Node 16 下可用')
+
   console.log('NODE16-OK')
   process.exit(0)
 }

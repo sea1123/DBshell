@@ -3,12 +3,13 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
-import { PORT, HOST, DATA_DIR, MAX_ROWS, QUERY_TIMEOUT_MS, ensureDataDir } from './config.js'
+import { PORT, HOST, DATA_DIR, MAX_ROWS, QUERY_TIMEOUT_MS, IMPORT_BODY_LIMIT, ensureDataDir } from './config.js'
 import { router as connectionsRouter } from './routes/connections.js'
 import { router as queryRouter } from './routes/query.js'
 import { router as rowsRouter } from './routes/rows.js'
 import { router as tablesRouter } from './routes/tables.js'
 import { router as transferRouter } from './routes/transfer.js'
+import { router as convertRouter } from './routes/convert.js'
 import { router as insightRouter } from './routes/insight.js'
 import { router as journalRouter } from './routes/journal.js'
 import { closeAllPools } from './pools.js'
@@ -37,7 +38,11 @@ export function createApp({ webDir = resolveWebDir() } = {}) {
 
   const app = express()
   app.disable('x-powered-by')
-  app.use(express.json({ limit: '4mb' }))
+  // SQL 脚本 / 数据导入：前端限制 100MB，导入流走原始 text body（不做 JSON 转义），
+  // 老接口仍然是 JSON body。这里统一给到 100MB，是页面内上传的文件本身的上限。
+  // 超过 100MB 的 .sql 不走这里，而是由 /api/import/database/cli 调本机 mysql 客户端。
+  // 这是本机工具，默认只监听 127.0.0.1。
+  app.use(express.json({ limit: IMPORT_BODY_LIMIT }))
 
   // 只允许本机来源访问：防止别的网站偷偷调这些接口读你的数据库
   app.use('/api', (req, res, next) => {
@@ -54,8 +59,9 @@ export function createApp({ webDir = resolveWebDir() } = {}) {
   app.use('/api', rowsRouter)
   app.use('/api', tablesRouter)
   app.use('/api', transferRouter)
-app.use('/api', insightRouter)
-app.use('/api', journalRouter)
+  app.use('/api', convertRouter)
+  app.use('/api', insightRouter)
+  app.use('/api', journalRouter)
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: { message: `接口不存在：${req.method} ${req.originalUrl}` } })
@@ -78,6 +84,17 @@ app.use('/api', journalRouter)
   })
 
   app.use((err, req, res, next) => {
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      const limit = Number(err?.limit)
+      const limitText = Number.isFinite(limit) && limit > 0 ? `${Math.round(limit / 1024 / 1024)}MB` : '服务器上限'
+      return res.status(413).json({
+        error: {
+          message: String(req.originalUrl || '').startsWith('/api/convert')
+            ? `文件太大（上限 ${limitText}），请拆分后再转换`
+            : `请求内容太大（上限 ${limitText}），请拆分 SQL 脚本或文件后再导入`,
+        },
+      })
+    }
     const status = err instanceof HttpError ? err.status : err?.status && Number.isInteger(err.status) ? err.status : 500
     if (status >= 500) console.error('[dbshell]', err)
     const payload = err instanceof HttpError

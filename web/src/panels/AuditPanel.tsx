@@ -28,11 +28,13 @@ interface AuditItem {
 }
 
 interface Props {
+  connectionId?: string
+  connectionName?: string
   onLoadSql?: (sql: string) => void
 }
 
 /** 审计日志：谁在什么时候对哪张表做了什么，用来排查误删 */
-export function AuditPanel({ onLoadSql }: Props) {
+export function AuditPanel({ connectionId, connectionName, onLoadSql }: Props) {
   const toast = useToast()
   const [timeRange, setTimeRange] = useState('7d')
   /** 自选日期范围：一旦选中就覆盖预设 */
@@ -54,6 +56,7 @@ export function AuditPanel({ onLoadSql }: Props) {
         from: customRange.start ? customRange.start.getTime() : rangeToMs(timeRange),
         to: customRange.end ? customRange.end.getTime() : undefined,
         ops,
+        connectionId: connectionId || undefined,
         keyword: keyword.trim() || undefined,
         limit: 800,
       })
@@ -64,12 +67,12 @@ export function AuditPanel({ onLoadSql }: Props) {
     } finally {
       setLoading(false)
     }
-  }, [timeRange, customRange, ops, keyword, toast])
+  }, [timeRange, customRange, ops, connectionId, keyword, toast])
 
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeRange, customRange, ops])
+  }, [timeRange, customRange, ops, connectionId])
 
   // 数据目录只取一次
   useEffect(() => {
@@ -206,6 +209,9 @@ export function AuditPanel({ onLoadSql }: Props) {
             清空日志
           </button>
         </div>
+        <span className="tool-connection" data-tool-connection>
+          当前连接：{connectionName || '未选择连接'}
+        </span>
       </div>
 
       <div className="audit-hint">
@@ -251,6 +257,7 @@ export function AuditPanel({ onLoadSql }: Props) {
                 <th style={{ width: 150 }}>时间</th>
                 <th style={{ width: 74 }}>操作</th>
                 <th style={{ width: 130 }}>连接</th>
+                <th style={{ width: 110 }}>数据库</th>
                 <th style={{ width: 130 }}>表</th>
                 <th>摘要</th>
                 <th style={{ width: 70 }}>影响行</th>
@@ -270,6 +277,7 @@ export function AuditPanel({ onLoadSql }: Props) {
                       </span>
                     </td>
                     <td className="dim">{item.connectionName || '-'}</td>
+                    <td className="mono dim">{item.database || '-'}</td>
                     <td className="mono">{item.table || '-'}</td>
                     <td className="sql-cell">
                       <div className="sql-clip">{item.summary}</div>

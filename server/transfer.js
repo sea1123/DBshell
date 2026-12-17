@@ -214,11 +214,100 @@ function buildXlsx(columns, rows) {
 /* ---------------- 写入器 ---------------- */
 
 const XLSX_ROW_LIMIT = 100000
+const SQL_INSERT_BATCH = 500
+const SQL_INSERT_BATCH_BYTES = 2 * 1024 * 1024
 
-export function createWriter(format, { table, columns, dialect = 'mysql' }) {
+function supportsMultiRowInsert(dialect) {
+  return ['mysql', 'mariadb', 'tidb', 'postgres', 'mssql', 'sqlite'].includes(
+    String(dialect || '').toLowerCase(),
+  )
+}
+
+export function createWriter(format, { table, columns, dialect = 'mysql', insertBatchSize = SQL_INSERT_BATCH }) {
   const meta = formatMeta(format)
   const names = columns.map((column) => column.name)
   const state = { rows: 0, first: true }
+  // 表名 / 列清单每行都重新拼一遍太浪费了；整份文件里它们是不变的
+  const tableRef = wrapIdent(table, dialect)
+  const columnList = names.map((name) => wrapIdent(name, dialect)).join(', ')
+  const insertHead = `INSERT INTO ${tableRef} (${columnList}) VALUES `
+  const multiRow = supportsMultiRowInsert(dialect)
+  const batchSize =
+    Number.isInteger(insertBatchSize) && insertBatchSize > 0
+      ? Math.min(insertBatchSize, 10000)
+      : SQL_INSERT_BATCH
+
+  function row(values) {
+    state.rows += 1
+    switch (format) {
+      case 'csv':
+      case 'txt': {
+        const delimiter = format === 'txt' ? '\t' : ','
+        return `${values.map((value) => csvCell(value, delimiter)).join(delimiter)}\r\n`
+      }
+      case 'sql': {
+        const literal = values.map((value) => sqlLiteral(value)).join(', ')
+        return `${insertHead}(${literal});\n`
+      }
+      case 'json': {
+        const object = {}
+        names.forEach((name, index) => {
+          object[name] = values[index] ?? null
+        })
+        const line = `${state.first ? '' : ',\n'}${JSON.stringify(object)}`
+        state.first = false
+        return line
+      }
+      case 'xml': {
+        const cells = names
+          .map((name, index) => `<col name="${xmlEscape(name)}">${xmlEscape(values[index])}</col>`)
+          .join('')
+        return `<row>${cells}</row>\n`
+      }
+      case 'html': {
+        const cells = values
+          .map((value) => `<td>${isNull(value) ? '<i style="color:#999">NULL</i>' : htmlEscape(value)}</td>`)
+          .join('')
+        return `<tr>${cells}</tr>\n`
+      }
+      case 'xlsx':
+        writer.__rows.push(values)
+        return ''
+      default:
+        return ''
+    }
+  }
+
+  /** 一批行：SQL 且方言支持时合并成一条多行 INSERT，其余格式/方言退化为逐行拼接 */
+  function rows(valuesList) {
+    const list = Array.isArray(valuesList) ? valuesList : []
+    if (format !== 'sql' || !multiRow) {
+      let out = ''
+      for (const values of list) out += row(values)
+      return out
+    }
+    let out = ''
+    let groups = []
+    let groupChars = 0
+    const flush = () => {
+      if (!groups.length) return
+      out += `${insertHead}${groups.join(', ')};\n`
+      groups = []
+      groupChars = 0
+    }
+    for (const values of list) {
+      const group = `(${values.map((value) => sqlLiteral(value)).join(', ')})`
+      // 大字段（TEXT / BLOB）时按字符数兜底，别让一条 INSERT 超过 max_allowed_packet
+      if (groups.length && (groups.length >= batchSize || groupChars + group.length > SQL_INSERT_BATCH_BYTES)) {
+        flush()
+      }
+      groups.push(group)
+      groupChars += group.length
+      state.rows += 1
+    }
+    flush()
+    return out
+  }
 
   const writer = {
     mime: meta.mime,
@@ -245,50 +334,9 @@ export function createWriter(format, { table, columns, dialect = 'mysql' }) {
       }
     },
     /** 返回要写出的字符串（xlsx 返回空，最后统一打包） */
-    row(values) {
-      state.rows += 1
-      switch (format) {
-        case 'csv':
-        case 'txt': {
-          const delimiter = format === 'txt' ? '\t' : ','
-          return `${values.map((value) => csvCell(value, delimiter)).join(delimiter)}\r\n`
-        }
-        case 'sql': {
-          const cols = names.map((name) => `\`${name}\``).join(', ')
-          void cols
-          const literal = values.map((value) => sqlLiteral(value)).join(', ')
-          return `INSERT INTO ${wrapIdent(table, dialect)} (${names
-            .map((name) => wrapIdent(name, dialect))
-            .join(', ')}) VALUES (${literal});\n`
-        }
-        case 'json': {
-          const object = {}
-          names.forEach((name, index) => {
-            object[name] = values[index] ?? null
-          })
-          const line = `${state.first ? '' : ',\n'}${JSON.stringify(object)}`
-          state.first = false
-          return line
-        }
-        case 'xml': {
-          const cells = names
-            .map((name, index) => `<col name="${xmlEscape(name)}">${xmlEscape(values[index])}</col>`)
-            .join('')
-          return `<row>${cells}</row>\n`
-        }
-        case 'html': {
-          const cells = values
-            .map((value) => `<td>${isNull(value) ? '<i style="color:#999">NULL</i>' : htmlEscape(value)}</td>`)
-            .join('')
-          return `<tr>${cells}</tr>\n`
-        }
-        case 'xlsx':
-          writer.__rows.push(values)
-          return ''
-        default:
-          return ''
-      }
-    },
+    row,
+    /** 一批行合并写出（SQL 会拼成多行 INSERT） */
+    rows,
     end() {
       switch (format) {
         case 'json':

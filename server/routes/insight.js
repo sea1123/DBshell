@@ -18,7 +18,9 @@ function resolve(body) {
   const connectionId = String(body.connectionId || '')
   if (!connectionId) throw new HttpError(400, '缺少 connectionId')
   const conn = getConnection(connectionId)
-  const database = String(body.database || conn.database || '')
+  // 显式传空字符串表示「不限定数据库」（诊断页的「全部数据库」筛选）；
+  // 完全没传时才退回连接自己的默认库，保持旧调用的兼容。
+  const database = body.database == null ? String(conn.database || '') : String(body.database)
   return { conn, database, driver: getDriver(conn.driver) }
 }
 
@@ -166,7 +168,107 @@ router.post('/diagnostics/switch', async (req, res, next) => {
     next(normalizeDbError(err))
   }
 })
-/* ==================== 5. binlog 自动回滚 ==================== */
+/* ==================== 6. 自动回滚（按驱动） ==================== */
+
+/** 回滚执行只允许 DML：防止前端被篡改成 DDL/DCL 脚本 */
+const ROLLBACK_DML = /^(INSERT|UPDATE|DELETE|MERGE)\b/i
+
+function assertRollbackDml(sql) {
+  const text = String(sql || '').replace(/^(?:\s|\/\*[\s\S]*?\*\/|--[^\n]*\n)+/, '')
+  if (!ROLLBACK_DML.test(text)) {
+    throw new HttpError(400, `回滚脚本里只能执行 DML，发现非 DML 语句：${String(sql).slice(0, 80)}`)
+  }
+}
+
+/** 生成「回到某时间窗之前」的逆向 SQL；不同驱动走各自的原生日志/备份 */
+router.post('/rollback/info', async (req, res, next) => {
+  try {
+    const { conn, database, driver } = resolve(req.body || {})
+    if (typeof driver.rollbackInfo !== 'function') {
+      throw new HttpError(400, `当前数据库类型不支持自动回滚：${driver.meta.label}`)
+    }
+    const result = await driver.rollbackInfo(conn, database)
+    // Oracle 的联机/归档日志数组只在生成预览时用，列表接口只回数量，避免响应过大
+    if (result && typeof result === 'object') {
+      delete result.onlineLogs
+      delete result.archivedLogs
+    }
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    if (err instanceof HttpError) return next(err)
+    next(normalizeDbError(err))
+  }
+})
+
+router.post('/rollback/preview', async (req, res, next) => {
+  try {
+    const { conn, database, driver } = resolve(req.body || {})
+    const file = String(req.body?.file || '').trim()
+    if (file && (file.includes('..') || !/^[\w.-]+$/.test(file))) {
+      throw new HttpError(400, 'binlog 文件名不合法')
+    }
+    if (typeof driver.rollbackPreview !== 'function') {
+      throw new HttpError(400, `当前数据库类型不支持自动回滚：${driver.meta.label}`)
+    }
+    const result = await driver.rollbackPreview(conn, database, {
+      file: file || undefined,
+      startTime: req.body?.startTime,
+      stopTime: req.body?.stopTime,
+      tables: Array.isArray(req.body?.tables) ? req.body.tables : [],
+    })
+    if (result && typeof result === 'object') {
+      delete result.onlineLogs
+      delete result.archivedLogs
+    }
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    if (err instanceof HttpError) return next(err)
+    next(normalizeDbError(err))
+  }
+})
+
+/** 真正执行回滚：整个脚本放一个事务里，任何一条失败就全部撤销 */
+router.post('/rollback/execute', async (req, res, next) => {
+  try {
+    const { conn, database, driver } = resolve(req.body || {})
+    const statements = Array.isArray(req.body?.statements)
+      ? req.body.statements.map((item) => String(item?.sql ?? item ?? '').trim()).filter(Boolean)
+      : []
+    if (!statements.length) throw new HttpError(400, '没有要执行的回滚语句')
+    if (statements.length > 5000) throw new HttpError(400, '单次回滚语句过多（上限 5000 条）')
+    if (req.body?.confirm !== true) throw new HttpError(400, '执行回滚需要显式确认')
+    for (const sql of statements) assertRollbackDml(sql)
+    if (typeof driver.runTransaction !== 'function') {
+      throw new HttpError(400, `当前数据库类型不支持事务回滚执行：${driver.meta.label}`)
+    }
+
+    const startedAt = Date.now()
+    const result = await driver.runTransaction(conn, database, statements)
+    res.json({ ok: true, ...result, elapsedMs: Date.now() - startedAt })
+  } catch (err) {
+    if (err instanceof HttpError) return next(err)
+    next(normalizeDbError(err))
+  }
+})
+
+/** SQLite 这类没有服务端日志的库：从 .bak 整库恢复（恢复前再备份当前文件） */
+router.post('/rollback/restore', async (req, res, next) => {
+  try {
+    const { conn, database, driver } = resolve(req.body || {})
+    if (req.body?.confirm !== true) throw new HttpError(400, '恢复备份需要显式确认')
+    if (typeof driver.restoreBackup !== 'function') {
+      throw new HttpError(400, `当前数据库类型不支持从备份恢复：${driver.meta.label}`)
+    }
+    const result = await driver.restoreBackup(conn, database)
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    if (err instanceof HttpError) return next(err)
+    next(normalizeDbError(err))
+  }
+})
+
+
+/* ==================== 7. binlog 自动回滚（MySQL 旧接口，保留兼容） ==================== */
 
 router.post('/binlog/rollback/preview', async (req, res, next) => {
   try {

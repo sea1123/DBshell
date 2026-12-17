@@ -1,8 +1,9 @@
 import oracledb from 'oracledb'
 import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
+import { runStatementsInTransaction } from '../sql/transaction.js'
 import { badRequest, buildInsertColumns, buildWhere, PLACEHOLDERS, requireKey, sameValue } from '../sql/row-edit.js'
-import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
+import { alterTableSql, copyTableSql, createTableSql } from '../ddl.js'
 import { BUILTIN_INSTALL, CAPABILITY, networkForm } from './meta.js'
 
 /**
@@ -24,7 +25,7 @@ export const meta = {
     databaseLabel: '服务名 / SID',
     databasePlaceholder: '例如 ORCLPDB1，留空按 ORCL',
   }),
-  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.USERS, CAPABILITY.EXPORT],
+  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.ROLLBACK, CAPABILITY.USERS, CAPABILITY.EXPORT],
   install: BUILTIN_INSTALL,
 }
 
@@ -70,8 +71,23 @@ function quoteIdent(name) {
   return `"${String(name).replace(/"/g, '""')}"`
 }
 
-function ownerOf(conn, database) {
-  return String(database || conn.user || '').trim().toUpperCase()
+/** Oracle 的用户密码不是字符串字面量，必须按 quoted identifier 语法写在双引号中。 */
+function quotePassword(password) {
+  return quoteIdent(password)
+}
+
+export function ownerOf(conn, database) {
+  const name = String(database || '').trim()
+  const service = String(conn?.database || '').trim()
+  /*
+   * 旧前端/部分接口会把「连接的 database」原样传下来，而 Oracle 的这个字段是
+   * 服务名 / SID（FREEPDB1、ORCL），不是 schema。直接当 CURRENT_SCHEMA 用会
+   * ORA-01435（用户不存在）。这里统一回退到登录用户的同名 schema。
+   */
+  if (!name || (service && name.toUpperCase() === service.toUpperCase())) {
+    return String(conn?.user || '').trim().toUpperCase()
+  }
+  return name.toUpperCase()
 }
 
 function leadingKeyword(sql) {
@@ -631,7 +647,7 @@ export async function withClient(conn, database, fn) {
   }
 }
 
-export async function runStatement(client, sql, { rowLimit = 0, target, database } = {}) {
+export async function runStatement(client, sql, { rowLimit = 0, target, database, conn } = {}) {
   try {
     const result = await client.execute(sql, {}, { maxRows: rowLimit > 0 ? rowLimit : 0 })
     const metaData = result.metaData || []
@@ -649,7 +665,7 @@ export async function runStatement(client, sql, { rowLimit = 0, target, database
         columns,
         rows,
         rowCount: rows.length,
-        edit: await safeEditContext(client, database, target),
+        edit: await safeEditContext(client, ownerOf(conn, target?.schema || database), target),
       }
     }
     return {
@@ -661,6 +677,14 @@ export async function runStatement(client, sql, { rowLimit = 0, target, database
   } catch (err) {
     throw asError(err)
   }
+}
+
+/**
+ * 在一个事务里顺序执行一组回滚语句；任何一条失败就整体回滚。
+ * withClient 里的 BEGIN / COMMIT / ROLLBACK 会映射到 oracledb 的 autoCommit。
+ */
+export async function runTransaction(conn, database, statements) {
+  return withClient(conn, database, (client) => runStatementsInTransaction(client, statements, { label: '回滚' }))
 }
 
 export async function streamRows(conn, database, sql, { onFields, onBatch, limit = 0 } = {}) {
@@ -736,12 +760,12 @@ async function resolveEditContext(connection, owner, table) {
 }
 
 /** 给 runStatement 用：拿不到（或不是基础表）就当作不可编辑，别拖垮查询 */
-async function safeEditContext(client, database, target) {
+async function safeEditContext(client, owner, target) {
   if (!target || !target.table || !client?.connection) return null
   try {
-    const owner = String(target.schema || database || '').trim().toUpperCase()
-    if (!owner) return null
-    return await resolveEditContext(client.connection, owner, target.table)
+    const name = String(owner || '').trim().toUpperCase()
+    if (!name) return null
+    return await resolveEditContext(client.connection, name, target.table)
   } catch {
     return null
   }
@@ -1164,6 +1188,11 @@ export async function explain(conn, database, sql) {
 export async function slowQueries(conn, database) {
   return withClient(conn, database, async (client) => {
     try {
+      const raw = String(database || '').trim()
+      const schema = raw ? ownerOf(conn, raw) : ''
+      const binds = {}
+      const schemaFilter = schema ? ' AND parsing_schema_name = :p_schema' : ''
+      if (schema) binds.p_schema = schema
       const result = await client.execute(
         `SELECT * FROM (
            SELECT sql_text, elapsed_time / NULLIF(executions, 0) / 1000 AS avg_ms,
@@ -1171,10 +1200,10 @@ export async function slowQueries(conn, database) {
                   TO_CHAR(last_active_time, 'YYYY-MM-DD HH24:MI:SS') AS last_active,
                   parsing_schema_name
              FROM v$sql
-            WHERE executions > 0
+            WHERE executions > 0${schemaFilter}
             ORDER BY avg_ms DESC
          ) WHERE ROWNUM <= 200`,
-        {},
+        binds,
       )
       const items = (result.rows || []).map((row) => ({
         startTime: row.LAST_ACTIVE ? String(row.LAST_ACTIVE) : null,
@@ -1278,6 +1307,17 @@ export async function locks(conn, database) {
       notes.push(`读不到锁等待（${err.message}）`)
     }
 
+    const raw = String(database || '').trim()
+    const wanted = raw ? ownerOf(conn, raw) : ''
+    if (wanted) {
+      const visible = new Set(
+        sessions.filter((session) => String(session.user || '').toUpperCase() === wanted).map((session) => session.id),
+      )
+      transactions = transactions.filter((trx) => visible.has(trx.sessionId))
+      sessions = sessions.filter((session) => visible.has(session.id))
+      waits = waits.filter((wait) => visible.has(wait.threadId))
+    }
+
     return {
       available: true,
       notes,
@@ -1311,42 +1351,123 @@ export async function killSession(conn, database, sessionId) {
 
 const USER_NAME = /^[A-Za-z0-9_$#\u4e00-\u9fa5]{1,128}$/
 
+/**
+ * 可以在这个界面勾选授予的系统角色 / 系统权限。
+ * SYSDBA 需要以 SYSDBA 身份连接才能授予（普通 DBA 角色不行），不放进列表；
+ * 目标用户如果已经有 SYSDBA，仍会出现在 serverPrivileges 里，只是不能再勾。
+ */
+const AVAILABLE_SERVER_PRIVILEGES = [
+  'CONNECT',
+  'RESOURCE',
+  'DBA',
+  'CREATE SESSION',
+  'CREATE TABLE',
+  'CREATE VIEW',
+  'CREATE PROCEDURE',
+  'CREATE SEQUENCE',
+  'CREATE TRIGGER',
+]
+
+/** SESSION_PRIVS / SESSION_ROLES 只反映当前会话，不需要额外授权，用来判断能做什么 */
+async function sessionCapabilities(connection) {
+  const privileges = new Set()
+  const roles = new Set()
+  try {
+    const rows = await query(connection, 'SELECT privilege FROM session_privs')
+    for (const row of rows) privileges.add(String(row.PRIVILEGE || '').toUpperCase())
+  } catch {
+    /* 读不到就按「没有」处理 */
+  }
+  try {
+    const rows = await query(connection, 'SELECT role FROM session_roles')
+    for (const row of rows) roles.add(String(row.ROLE || '').toUpperCase())
+  } catch {
+    /* 同上 */
+  }
+  const isDba = roles.has('DBA') || roles.has('PDB_DBA')
+  return {
+    isDba,
+    roles,
+    privileges,
+    canCreateUser: isDba || privileges.has('CREATE USER'),
+    canGrant: isDba || privileges.has('GRANT ANY ROLE') || privileges.has('GRANT ANY PRIVILEGE'),
+  }
+}
+
+async function currentUser(connection) {
+  try {
+    const rows = await query(connection, 'SELECT USER AS user_name FROM dual')
+    return String(rows[0]?.USER_NAME || '').trim().toUpperCase()
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 列出用户：DBA_USERS 需要 DBA / SELECT ANY DICTIONARY，普通账号会 ORA-01031。
+ * 回退到 ALL_USERS（所有登录用户都能读），此时拿不到账号状态，标记 permissionLimited。
+ */
+export async function loadUsers(connection) {
+  const attempts = [
+    {
+      sql: `SELECT username, account_status, default_tablespace, created
+              FROM dba_users
+             WHERE oracle_maintained = 'N'
+             ORDER BY username`,
+      limited: false,
+    },
+    {
+      sql: `SELECT username, account_status, default_tablespace, created
+              FROM dba_users
+             ORDER BY username`,
+      limited: false,
+    },
+    {
+      sql: `SELECT username, NULL AS account_status, NULL AS default_tablespace, NULL AS created
+              FROM all_users
+             ORDER BY username`,
+      limited: true,
+    },
+  ]
+  let lastError = null
+  for (const attempt of attempts) {
+    try {
+      return { rows: await query(connection, attempt.sql), limited: attempt.limited }
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw asError(lastError || new Error('读取用户列表失败'))
+}
+
 /** 列出数据库用户 */
 export async function listUsers(conn) {
   const pool = await getPool(conn)
   const connection = await pool.getConnection()
   try {
-    let rows
-    try {
-      rows = await query(
-        connection,
-        `SELECT username, account_status, default_tablespace, created
-           FROM dba_users
-          WHERE oracle_maintained = 'N'
-          ORDER BY username`,
-      )
-    } catch {
-      rows = await query(
-        connection,
-        `SELECT username, account_status, default_tablespace, created FROM dba_users ORDER BY username`,
-      )
+    const { rows, limited } = await loadUsers(connection)
+    return {
+      users: rows.map((row) => {
+        const status = String(row.ACCOUNT_STATUS || '')
+        const name = String(row.USERNAME || '')
+        return {
+          name,
+          host: '',
+          plugin: row.DEFAULT_TABLESPACE ? String(row.DEFAULT_TABLESPACE) : '',
+          locked: /LOCKED/i.test(status),
+          expired: /EXPIRED/i.test(status),
+          hasPassword: true,
+          superUser: ['SYS', 'SYSTEM'].includes(name),
+          sslType: '',
+          limits: {},
+          globalPrivs: {},
+        }
+      }),
+      permissionLimited: limited,
+      limitedReason: limited
+        ? '当前账号没有读取 DBA_USERS 的权限，只能列出用户名；账号状态与权限编辑不可用（需要 DBA 或 SELECT ANY DICTIONARY）。'
+        : '',
     }
-    return rows.map((row) => {
-      const status = String(row.ACCOUNT_STATUS || '')
-      const name = String(row.USERNAME || '')
-      return {
-        name,
-        host: '',
-        plugin: row.DEFAULT_TABLESPACE ? String(row.DEFAULT_TABLESPACE) : '',
-        locked: /LOCKED/i.test(status),
-        expired: /EXPIRED/i.test(status),
-        hasPassword: true,
-        superUser: ['SYS', 'SYSTEM'].includes(name),
-        sslType: '',
-        limits: {},
-        globalPrivs: {},
-      }
-    })
   } catch (err) {
     throw asError(err)
   } finally {
@@ -1354,56 +1475,91 @@ export async function listUsers(conn) {
   }
 }
 
-/** 读取用户的系统权限 / 角色 / 对象权限 */
-export async function getUserGrants(conn, { name }) {
-  const pool = await getPool(conn)
-  const connection = await pool.getConnection()
-  const bind = { p_name: String(name).toUpperCase() }
+/**
+ * 读取用户的系统权限 / 角色 / 对象权限。
+ * DBA_* 读不到时不再抛 ORA-01031：
+ *  - 查的是自己 → 退回 USER_*（普通账号可读）；
+ *  - 查的是别人 → 返回 permissionLimited，前端禁用权限编辑并给出原因。
+ */
+export async function loadGrants(connection, name) {
+  const target = String(name || '').trim().toUpperCase()
+  const bind = { p_name: target }
+  const capabilities = await sessionCapabilities(connection)
+
+  let sysPrivs = []
+  let roles = []
+  let limited = false
+  let limitedReason = ''
+
   try {
-    const sysPrivs = await query(
+    sysPrivs = await query(
       connection,
       `SELECT privilege FROM dba_sys_privs WHERE grantee = :p_name ORDER BY privilege`,
       bind,
     )
-    const roles = await query(
+    roles = await query(
       connection,
       `SELECT granted_role FROM dba_role_privs WHERE grantee = :p_name ORDER BY granted_role`,
       bind,
     )
-    let objects = []
-    try {
-      objects = await query(
-        connection,
-        `SELECT owner, table_name, privilege FROM dba_tab_privs WHERE grantee = :p_name
-          ORDER BY owner, table_name, privilege`,
-        bind,
-      )
-    } catch {
-      objects = []
+  } catch (err) {
+    const me = await currentUser(connection)
+    if (me && me === target) {
+      try {
+        sysPrivs = await query(connection, 'SELECT privilege FROM user_sys_privs ORDER BY privilege')
+        roles = await query(connection, 'SELECT granted_role FROM user_role_privs ORDER BY granted_role')
+      } catch {
+        limited = true
+        limitedReason = `读取权限失败：${oracleMessage(err)}`
+      }
+    } else {
+      limited = true
+      limitedReason = `当前账号没有读取 DBA_SYS_PRIVS / DBA_ROLE_PRIVS 的权限（${oracleMessage(err)}），无法查看其他用户的权限。`
     }
+  }
 
-    const serverPrivileges = [...sysPrivs.map((row) => String(row.PRIVILEGE)), ...roles.map((row) => String(row.GRANTED_ROLE))]
-    const byOwner = new Map()
-    for (const row of objects) {
-      const key = `${row.OWNER}`
-      if (!byOwner.has(key)) byOwner.set(key, { database: key, table: '', privileges: [] })
-      byOwner.get(key).privileges.push(`${row.TABLE_NAME}:${row.PRIVILEGE}`)
-    }
+  let objects = []
+  try {
+    objects = await query(
+      connection,
+      `SELECT owner, table_name, privilege FROM dba_tab_privs WHERE grantee = :p_name
+        ORDER BY owner, table_name, privilege`,
+      bind,
+    )
+  } catch {
+    objects = []
+  }
 
-    return {
-      name: String(name),
-      host: '',
-      serverPrivileges,
-      schemaPrivileges: [...byOwner.values()],
-      available: {
-        server: [
-          'CONNECT', 'RESOURCE', 'DBA', 'SYSDBA', 'CREATE SESSION', 'CREATE TABLE',
-          'CREATE VIEW', 'CREATE PROCEDURE', 'CREATE SEQUENCE', 'CREATE TRIGGER',
-        ],
-        schema: [],
-      },
-      grants: serverPrivileges.map((item) => `-- ${item}`),
-    }
+  const serverPrivileges = [...sysPrivs.map((row) => String(row.PRIVILEGE)), ...roles.map((row) => String(row.GRANTED_ROLE))]
+  const byOwner = new Map()
+  for (const row of objects) {
+    const key = `${row.OWNER}`
+    if (!byOwner.has(key)) byOwner.set(key, { database: key, table: '', privileges: [] })
+    byOwner.get(key).privileges.push(`${row.TABLE_NAME}:${row.PRIVILEGE}`)
+  }
+
+  return {
+    name: String(name),
+    host: '',
+    serverPrivileges,
+    schemaPrivileges: [...byOwner.values()],
+    available: {
+      server: !limited && capabilities.canGrant ? AVAILABLE_SERVER_PRIVILEGES : [],
+      schema: [],
+    },
+    permissionLimited: limited,
+    limitedReason,
+    canCreateUser: capabilities.canCreateUser,
+    canGrant: capabilities.canGrant,
+    grants: serverPrivileges.map((item) => `-- ${item}`),
+  }
+}
+
+export async function getUserGrants(conn, { name }) {
+  const pool = await getPool(conn)
+  const connection = await pool.getConnection()
+  try {
+    return await loadGrants(connection, name)
   } catch (err) {
     throw asError(err)
   } finally {
@@ -1423,13 +1579,13 @@ export function buildUserSql(payload) {
 
   if (mode === 'create') {
     if (!password) throw badRequest('新建用户必须设置密码')
-    statements.push(`CREATE USER ${ref} IDENTIFIED BY ${quoteString(password)}`)
+    statements.push(`CREATE USER ${ref} IDENTIFIED BY ${quotePassword(password)}`)
   } else {
     const source = String(originalName || target).trim()
     if (source && source !== target) {
       throw badRequest('Oracle 不支持重命名用户，请删除后重建')
     }
-    if (password) statements.push(`ALTER USER ${ref} IDENTIFIED BY ${quoteString(password)}`)
+    if (password) statements.push(`ALTER USER ${ref} IDENTIFIED BY ${quotePassword(password)}`)
     statements.push(`ALTER USER ${ref} ACCOUNT ${locked ? 'LOCK' : 'UNLOCK'}`)
   }
 
@@ -1441,26 +1597,40 @@ export function buildUserSql(payload) {
   return statements
 }
 
-async function executeUserSql(conn, statements) {
-  return withClient(conn, null, async (client) => {
+/**
+ * 顺序执行用户管理语句。Oracle DDL 会隐式提交：
+ * CREATE USER 成功、后面的 GRANT 失败时用户其实已经建好了，
+ * 所以失败信息里要带上「已执行了哪几条」，别让界面只显示一句权限不足。
+ */
+export async function executeUserStatements(client, statements) {
+  const executed = []
+  for (const sql of statements) {
     try {
-      for (const sql of statements) await client.execute(String(sql), {})
+      await client.execute(String(sql), {})
+      executed.push(String(sql))
     } catch (err) {
-      throw asError(err)
+      const wrapped = asError(err)
+      wrapped.executed = executed
+      wrapped.failedSql = String(sql)
+      wrapped.message = executed.length
+        ? `前 ${executed.length} 条语句已执行（用户可能已创建 / 部分权限已授予），第 ${executed.length + 1} 条失败：${wrapped.message}`
+        : wrapped.message
+      throw wrapped
     }
-  })
+  }
+  return { statements: statements.map(String), executed }
+}
+
+async function executeUserSql(conn, statements) {
+  return withClient(conn, null, (client) => executeUserStatements(client, statements))
 }
 
 export async function createUser(conn, payload) {
-  const statements = buildUserSql({ ...payload, mode: 'create' })
-  await executeUserSql(conn, statements)
-  return { statements }
+  return executeUserSql(conn, buildUserSql({ ...payload, mode: 'create' }))
 }
 
 export async function updateUser(conn, payload) {
-  const statements = buildUserSql({ ...payload, mode: 'update' })
-  await executeUserSql(conn, statements)
-  return { statements }
+  return executeUserSql(conn, buildUserSql({ ...payload, mode: 'update' }))
 }
 
 export async function dropUser(conn, { name, confirmName }) {
@@ -1472,5 +1642,486 @@ export async function dropUser(conn, { name, confirmName }) {
   return withClient(conn, null, async (client) => {
     await client.execute(`DROP USER ${quoteIdent(target)}`, {})
     return { ok: true, name: target }
+  })
+}
+
+/* ---------------- 自动回滚：LogMiner ---------------- */
+
+/**
+ * 收集 LogMiner 环境信息。
+ *
+ * 关键点（Oracle 23ai）：
+ *  - NOARCHIVELOG 也能挖联机日志，只是日志一循环就没了；
+ *  - DICT_FROM_ONLINE_CATALOG 不需要额外建字典文件，但需要 LOGMINING / DBA 权限；
+ *  - V$LOGMNR_CONTENTS 在没有 START_LOGMNR 时会报 ORA-01306，这恰好说明视图可读。
+ */
+export async function collectLogminerInfo(client, conn) {
+  const config = {}
+  const warnings = []
+  let available = true
+  let reason = ''
+  let hint = ''
+  let setupSql = ''
+
+  try {
+    const result = await client.execute(
+      `SELECT DBID, NAME, LOG_MODE, DATABASE_ROLE, SUPPLEMENTAL_LOG_DATA_MIN, FORCE_LOGGING
+         FROM V$DATABASE`,
+      {},
+    )
+    const row = result.rows?.[0] || {}
+    config.dbid = row.DBID == null ? '' : String(row.DBID)
+    config.name = row.NAME ? String(row.NAME) : ''
+    config.logMode = row.LOG_MODE ? String(row.LOG_MODE) : ''
+    config.role = row.DATABASE_ROLE ? String(row.DATABASE_ROLE) : ''
+    config.supplementalLog = row.SUPPLEMENTAL_LOG_DATA_MIN ? String(row.SUPPLEMENTAL_LOG_DATA_MIN) : ''
+    config.forceLogging = row.FORCE_LOGGING ? String(row.FORCE_LOGGING) : ''
+  } catch (err) {
+    available = false
+    reason = `读取 V$DATABASE 失败：${oracleMessage(err)}`
+    hint = '需要 SELECT ON V_$DATABASE 或 DBA / SELECT ANY DICTIONARY 权限。'
+  }
+
+  try {
+    const result = await client.execute(
+      `SELECT SYS_CONTEXT('USERENV','CON_NAME') AS CON_NAME,
+              SYS_CONTEXT('USERENV','CDB_NAME') AS CDB_NAME,
+              SYS_CONTEXT('USERENV','ISDBA') AS ISDBA
+         FROM dual`,
+      {},
+    )
+    const row = result.rows?.[0] || {}
+    config.container = row.CON_NAME ? String(row.CON_NAME) : ''
+    config.cdbName = row.CDB_NAME ? String(row.CDB_NAME) : ''
+    config.isDba = row.ISDBA ? String(row.ISDBA) : ''
+  } catch {
+    /* 取不到容器信息不影响主流程 */
+  }
+
+  // 权限探针：没开始 LogMiner 时 ORA-01306 是正常现象，说明视图可读
+  try {
+    await client.execute('SELECT COUNT(*) AS n FROM V$LOGMNR_CONTENTS WHERE ROWNUM = 1', {})
+  } catch (err) {
+    const message = String(err?.message || err)
+    if (!/ORA-01306/.test(message)) {
+      available = false
+      reason = `当前账号不能读取 V$LOGMNR_CONTENTS：${oracleMessage(err)}`
+      hint = '需要 LOGMINING 角色（或 DBA / SELECT ANY TRANSACTION + SELECT ANY DICTIONARY）。'
+    }
+  }
+
+  // 联机日志：同一 GROUP 只取一个 member（多路复用加重复成员会 ORA-01289）
+  let onlineLogs = []
+  try {
+    const result = await client.execute(
+      `SELECT l.GROUP# AS LOG_GROUP, l.SEQUENCE# AS LOG_SEQUENCE, l.STATUS, f.MEMBER
+         FROM V$LOG l
+         JOIN V$LOGFILE f ON f.GROUP# = l.GROUP#
+        WHERE f.TYPE = 'ONLINE'
+        ORDER BY l.SEQUENCE#, f.MEMBER`,
+      {},
+    )
+    const seen = new Set()
+    for (const row of result.rows || []) {
+      const group = String(row.LOG_GROUP ?? '')
+      if (!group || seen.has(group)) continue
+      seen.add(group)
+      onlineLogs.push({
+        group: Number(row.LOG_GROUP) || 0,
+        sequence: Number(row.LOG_SEQUENCE) || 0,
+        status: String(row.STATUS || ''),
+        name: String(row.MEMBER || ''),
+      })
+    }
+    config.onlineLogs = onlineLogs.length
+  } catch (err) {
+    available = false
+    reason = reason || `读取 V$LOG / V$LOGFILE 失败：${oracleMessage(err)}`
+    hint = hint || '需要 SELECT ON V_$LOG / V_$LOGFILE 或 DBA 权限。'
+  }
+
+  // 归档日志（NOARCHIVELOG 时为空，不影响挖联机日志）
+  let archivedLogs = []
+  try {
+    const result = await client.execute(
+      `SELECT SEQUENCE# AS LOG_SEQUENCE, NAME,
+              TO_CHAR(FIRST_TIME, 'YYYY-MM-DD HH24:MI:SS') AS FIRST_TS,
+              TO_CHAR(NEXT_TIME, 'YYYY-MM-DD HH24:MI:SS') AS NEXT_TS, STATUS
+         FROM V$ARCHIVED_LOG
+        WHERE NAME IS NOT NULL
+        ORDER BY SEQUENCE#`,
+      {},
+    )
+    archivedLogs = (result.rows || []).map((row) => ({
+      sequence: Number(row.LOG_SEQUENCE) || 0,
+      name: String(row.NAME || ''),
+      firstTime: row.FIRST_TS ? String(row.FIRST_TS) : '',
+      nextTime: row.NEXT_TS ? String(row.NEXT_TS) : '',
+      status: row.STATUS ? String(row.STATUS) : '',
+    }))
+    config.archivedLogs = archivedLogs.length
+  } catch {
+    // 归档视图读不到不影响联机日志回滚，静默降级
+    config.archivedLogs = 0
+  }
+
+  // PDB 连接：开启补充日志要在 CDB$ROOT，挖日志/回滚要留在 PDB 里，两边别搞混
+  const pdbName = config.container && config.container !== 'CDB$ROOT' ? config.container : ''
+  const cdbName = config.cdbName || config.name || ''
+
+  if (config.logMode === 'NOARCHIVELOG') {
+    warnings.push(
+      '当前实例是 NOARCHIVELOG：只能挖联机日志，日志切换/覆盖后就回滚不了；' +
+        '要更长的时间窗请让 DBA 开启归档模式。',
+    )
+  }
+  const supplementalOk = ['YES', 'IMPLICIT'].includes(
+    String(config.supplementalLog || '').toUpperCase(),
+  )
+  if (!supplementalOk) {
+    available = false
+    reason = reason || `没有开启最小补充日志（SUPPLEMENTAL_LOG_DATA_MIN=${config.supplementalLog || 'NO'}）`
+    if (pdbName) {
+      hint =
+        'LogMiner 至少需要最小补充日志，否则用户表的 DML 不会出现在 V$LOGMNR_CONTENTS 里。' +
+        '在 DBShell 里点顶栏「新建查询」，把下面整段执行一次，再回本页点「刷新」。' +
+        '需要 SYSDBA 或 DBA 公共用户（如 SYSTEM）。' +
+        '如果提示权限不足（ORA-01031 等），改用 CDB 根服务另建一条连接' +
+        `（服务名通常就是 CDB 名${cdbName ? `「${cdbName}」` : '，19c 一般是 ORCL'}），只执行第 2 步，或让 DBA 代跑。`
+      setupSql = [
+        '-- 在 DBShell 里：顶栏「新建查询」→ 粘贴整段 → Ctrl+Enter 执行',
+        '-- 需要 SYSDBA / DBA 公共用户（SYSTEM 即可）；开启一次即可，CDB 级设置，会略微增加 redo',
+        '',
+        '-- 1) 当前会话临时切到 CDB 根容器（只影响这次执行，不改连接配置）',
+        'ALTER SESSION SET CONTAINER = CDB$ROOT;',
+        '',
+        '-- 2) 开启最小补充日志',
+        'ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;',
+        '',
+        `-- 3) 切回当前 PDB（LogMiner 回滚要在 ${pdbName} 里挖，别留在根容器）`,
+        `ALTER SESSION SET CONTAINER = ${quoteIdent(pdbName)};`,
+        '',
+        '-- 可选（在 PDB 里执行）：只为个别表打开 ALL 列补充日志',
+        '-- ALTER TABLE "SYSTEM"."你的表" ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;',
+      ].join('\n')
+    } else {
+      hint =
+        'LogMiner 至少需要最小补充日志，否则用户表的 DML 不会出现在 V$LOGMNR_CONTENTS 里。' +
+        '在 DBShell 里点顶栏「新建查询」执行下面这句（一次即可），再回本页点「刷新」。' +
+        '需要 SYSDBA 或 DBA 权限（如 SYSTEM）。'
+      setupSql = [
+        '-- 在 DBShell 里：顶栏「新建查询」→ 执行（一次即可，CDB 级设置，会略微增加 redo）',
+        'ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;',
+        '',
+        '-- 可选：只为个别表打开 ALL 列补充日志（在对应 PDB 里执行）',
+        '-- ALTER TABLE "SYSTEM"."你的表" ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;',
+      ].join('\n')
+    }
+    warnings.push('SUPPLEMENTAL_LOG_DATA_MIN=' + (config.supplementalLog || 'NO'))
+  }
+  if (config.container && config.container !== 'CDB$ROOT' && config.cdbName) {
+    warnings.push(
+      `当前连接在 PDB ${config.container}：挖日志/回滚保持在这个 PDB 里（Per-PDB LogMiner，19c RU10+），` +
+        'START_LOGMNR 会自动加日志，不需要 ADD_LOGFILE；' +
+        '只有「开启补充日志」这一步需要在 CDB$ROOT 执行（如未开启，按下方提示切过去执行再切回来）。',
+    )
+  }
+
+  return {
+    available,
+    source: 'logminer',
+    label: 'Oracle LogMiner',
+    reason: available ? '' : reason,
+    hint: available ? '' : hint,
+    setupSql: available ? '' : setupSql,
+    config,
+    onlineLogs,
+    archivedLogs,
+    warnings,
+    logMode: config.logMode,
+    container: config.container,
+    defaults: { minutes: 10 },
+    notes: [
+      'LogMiner 读的是 redo，不是 UNDO；已提交的 INSERT / UPDATE / DELETE 都能生成 SQL_UNDO。',
+      '需要最小补充日志（ALTER DATABASE ADD SUPPLEMENTAL LOG DATA，CDB$ROOT 执行一次），否则用户表 DML 挖不到。',
+      'PDB 连接走 Per-PDB LogMiner（Oracle 19c RU10+），不需要 ADD_LOGFILE；CDB$ROOT 走传统方式加联机/归档日志。',
+      'DDL、LOB/CLOB 内容、链式行等场景可能没有 SQL_UNDO，会单独提示。',
+      'SQL_UNDO 的 WHERE 里可能带变更时的 ROWID；执行前请先核对。',
+      '回滚窗口受联机日志（NOARCHIVELOG）或归档保留策略限制。',
+    ],
+  }
+}
+
+/** 自动回滚信息 */
+export async function rollbackInfo(conn, database) {
+  return withClient(conn, database, async (client) => {
+    const info = await collectLogminerInfo(client, conn)
+    // 日志文件数组只在 preview 内部用；info 接口只回数量，避免上千条归档日志把响应撑大
+    return { ...info, onlineLogs: undefined, archivedLogs: undefined }
+  })
+}
+
+/** 把 V$LOGMNR_CONTENTS 的行整理成可执行的逆向语句 */
+export function planLogminerStatements(rows, { owner, tables }) {
+  const wanted = new Set((tables || []).map((item) => String(item).trim().toUpperCase()).filter(Boolean))
+  const warnings = []
+  let unsupported = 0
+  let binaryRows = 0
+  const assembled = []
+  let current = null
+
+  for (const row of rows) {
+    const csf = Number(row.CSF) === 1
+    const redo = row.SQL_REDO == null ? '' : String(row.SQL_REDO)
+    const undo = row.SQL_UNDO == null ? '' : String(row.SQL_UNDO)
+    if (csf) {
+      if (current) {
+        current.redo += redo
+        current.undo += undo
+      } else {
+        binaryRows += 1
+      }
+      continue
+    }
+    current = {
+      scn: Number(row.SCN) || 0,
+      when: row.TS ? String(row.TS) : '',
+      op: String(row.OPERATION || '').toUpperCase(),
+      owner: String(row.SEG_OWNER || ''),
+      table: String(row.TABLE_NAME || row.SEG_NAME || ''),
+      rowId: row.ROW_ID ? String(row.ROW_ID) : '',
+      rsId: row.RS_ID ? String(row.RS_ID) : '',
+      ssn: row.SSN == null ? '' : String(row.SSN),
+      status: row.STATUS == null ? 0 : Number(row.STATUS),
+      redo,
+      undo,
+    }
+    assembled.push(current)
+  }
+
+  const statements = []
+  for (let index = assembled.length - 1; index >= 0; index -= 1) {
+    const event = assembled[index]
+    if (event.status !== 0) continue
+    if (wanted.size && !wanted.has(event.table.toUpperCase())) continue
+    if (owner && event.owner && event.owner.toUpperCase() !== owner.toUpperCase()) continue
+    const sql = event.undo.trim().replace(/;\s*$/, '').trim()
+    if (!sql || /^Unsupported\b/i.test(sql) || /No SQL_UNDO/i.test(sql)) {
+      unsupported += 1
+      continue
+    }
+    const op = event.op === 'INSERT' ? 'delete' : event.op === 'DELETE' ? 'insert' : 'update'
+    if (!['delete', 'insert', 'update'].includes(op)) continue
+    statements.push({
+      op,
+      sql,
+      table: event.table,
+      database: event.owner,
+      when: event.when || null,
+      scn: event.scn,
+      rowId: event.rowId || undefined,
+    })
+  }
+
+  if (unsupported) {
+    warnings.push(
+      `${unsupported} 条变更没有可用的 SQL_UNDO（LOB / DDL / 不支持的数据类型或长标识符），已跳过。`,
+    )
+  }
+  if (binaryRows) {
+    warnings.push(`${binaryRows} 条 SQL 片段没有前导行（CSF 续行），已跳过。`)
+  }
+  return { statements, warnings }
+}
+
+/**
+ * 自动回滚预览：在时间窗内挖掘 SQL_UNDO。
+ *
+ * 注意：LogMiner 是会话级的，同一个会话同时只能有一个 LogMiner 会话；
+ * 结束时必须 END_LOGMNR，否则下一次 ADD_LOGFILE 会报错。
+ */
+export async function rollbackPreview(conn, database, { startTime, stopTime, tables = [] } = {}) {
+  const start = startTime ? new Date(startTime) : new Date(Date.now() - 10 * 60 * 1000)
+  const stop = stopTime ? new Date(stopTime) : new Date()
+  if (Number.isNaN(start.getTime()) || Number.isNaN(stop.getTime())) {
+    throw badRequest('回滚时间窗不合法')
+  }
+  if (start >= stop) throw badRequest('开始时间必须早于结束时间')
+
+  return withClient(conn, database, async (client) => {
+    const info = await collectLogminerInfo(client, conn)
+    if (!info.available) return info
+    const warnings = [...(info.warnings || [])]
+    /**
+     * PDB 连接走 Per-PDB LogMiner（19c RU10+）：不 ADD_LOGFILE、不切 CDB$ROOT，
+     * START_LOGMNR 会按 STARTTIME/ENDTIME 自动加日志。
+     * 非 PDB（CDB$ROOT 或普通单实例）才需要手动加联机/归档日志。
+     */
+    const isPdb = Boolean(info.container && info.container !== 'CDB$ROOT' && info.config?.cdbName)
+    if (isPdb) {
+      warnings.push(`使用 Per-PDB LogMiner（${info.container}），不需要 ADD_LOGFILE`)
+    }
+
+    const owner = ownerOf(conn, database)
+    // 选日志：所有联机日志 + 时间范围覆盖到的归档日志（仅非 PDB 路径）
+    const logs = []
+    if (!isPdb) {
+      logs.push(...info.onlineLogs)
+      if (String(info.logMode).toUpperCase() === 'ARCHIVELOG') {
+        const rangeLogs = info.archivedLogs
+          .filter((log) => log.name)
+          .filter((log) => !log.status || log.status === 'A')
+          .filter((log) => {
+            if (!log.firstTime && !log.nextTime) return true
+            const first = log.firstTime ? new Date(log.firstTime.replace(' ', 'T')) : null
+            const next = log.nextTime ? new Date(log.nextTime.replace(' ', 'T')) : null
+            if (first && next) return next >= start && first <= stop
+            if (first) return first <= stop
+            if (next) return next >= start
+            return true
+          })
+          .sort((a, b) => a.sequence - b.sequence)
+          .map((log) => ({ sequence: log.sequence, name: log.name, group: 0, status: 'ARCHIVED' }))
+        logs.push(...rangeLogs)
+      }
+    }
+
+    const unique = []
+    const seen = new Set()
+    for (const log of logs) {
+      if (!log.name || seen.has(log.name)) continue
+      seen.add(log.name)
+      unique.push(log)
+    }
+    if (!isPdb && !unique.length) {
+      return {
+        ...info,
+        available: false,
+        reason: '没有可挖的 redo 日志',
+        hint: '需要可读的联机日志；开启归档后可以回溯更长的时间窗。',
+        warnings,
+      }
+    }
+
+    let added = 0
+    try {
+      if (!isPdb) {
+        // 清掉可能残留的 LogMiner 会话（失败说明本来就没有）
+        try {
+          await client.execute(
+            'BEGIN DBMS_LOGMNR.END_LOGMNR; EXCEPTION WHEN OTHERS THEN NULL; END;',
+            {},
+          )
+        } catch {
+          /* 忽略 */
+        }
+
+        for (const log of unique) {
+          const options = added === 0 ? 'DBMS_LOGMNR.NEW' : 'DBMS_LOGMNR.ADDFILE'
+          try {
+            await client.execute(
+              `BEGIN DBMS_LOGMNR.ADD_LOGFILE(LOGFILENAME => :p_path, OPTIONS => ${options}); END;`,
+              { p_path: log.name },
+            )
+            added += 1
+          } catch (err) {
+            warnings.push(`添加日志 ${log.name} 失败：${oracleMessage(err)}`)
+          }
+        }
+      }
+      if (!isPdb && !added) {
+        return {
+          ...info,
+          available: false,
+          reason: '没有成功添加任何 redo 日志',
+          hint: '确认数据库进程能读到日志路径，并且当前账号有 LOGMINING 权限。',
+          warnings,
+        }
+      }
+
+      try {
+        await client.execute(
+          `BEGIN
+             DBMS_LOGMNR.START_LOGMNR(
+               STARTTIME => :p_start,
+               ENDTIME   => :p_stop,
+               OPTIONS   => DBMS_LOGMNR.DICT_FROM_ONLINE_CATALOG
+                          + DBMS_LOGMNR.COMMITTED_DATA_ONLY
+                          + DBMS_LOGMNR.SKIP_CORRUPTION
+             );
+           END;`,
+          { p_start: start, p_stop: stop },
+        )
+      } catch (err) {
+        const message = String(err?.message || err)
+        return {
+          ...info,
+          available: false,
+          reason: `启动 LogMiner 失败：${oracleMessage(err)}`,
+          hint: /ORA-01291/.test(message)
+            ? '时间窗没有被已添加的 redo 日志覆盖：把更早的归档日志加进来，或者缩短时间窗。'
+            : isPdb
+              ? '确认已开启最小补充日志，PDB 版本支持 Per-PDB LogMiner（19c RU10+），并且时间窗在 redo 覆盖范围内。'
+              : '确认账号有 LOGMINING 权限，并且联机/归档日志覆盖了时间窗。',
+          warnings,
+        }
+      }
+
+      let rows = []
+      try {
+        const result = await client.execute(
+          `SELECT *
+             FROM (
+               SELECT SCN, TO_CHAR(TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS') AS TS,
+                      XID, OPERATION, SEG_OWNER, SEG_NAME, TABLE_NAME, ROW_ID,
+                      RS_ID, SSN, CSF, STATUS, SQL_REDO, SQL_UNDO
+                 FROM V$LOGMNR_CONTENTS
+                WHERE OPERATION IN ('INSERT', 'UPDATE', 'DELETE')
+                  AND SEG_OWNER = :p_owner
+                ORDER BY SCN, RS_ID, SSN
+             )
+            WHERE ROWNUM <= 5001`,
+          { p_owner: owner },
+          {
+            fetchInfo: {
+              SQL_REDO: { type: oracledb.STRING },
+              SQL_UNDO: { type: oracledb.STRING },
+            },
+          },
+        )
+        rows = result.rows || []
+      } catch (err) {
+        return {
+          ...info,
+          available: false,
+          reason: `读取 V$LOGMNR_CONTENTS 失败：${oracleMessage(err)}`,
+          hint: '确认账号有 LOGMINING 权限，并且时间窗内有可读的 redo。',
+          warnings,
+        }
+      }
+
+      if (rows.length > 5000) {
+        rows = rows.slice(0, 5000)
+        warnings.push('时间窗内的行变更超过 5000 条，只生成前 5000 条；请缩小时间窗或指定表。')
+      }
+
+      const planned = planLogminerStatements(rows, { owner, tables })
+      warnings.push(...planned.warnings)
+      return {
+        ...info,
+        available: true,
+        statements: planned.statements,
+        summary: { events: rows.length, statements: planned.statements.length },
+        range: { start: start.toISOString(), stop: stop.toISOString() },
+        warnings: [...new Set(warnings)],
+        message: planned.statements.length ? undefined : '该时间范围内没有可回滚的行变更',
+      }
+    } finally {
+      try {
+        await client.execute('BEGIN DBMS_LOGMNR.END_LOGMNR; END;', {})
+      } catch {
+        /* 没有活动的 LogMiner 会话时会报错，忽略 */
+      }
+    }
   })
 }

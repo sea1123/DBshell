@@ -28,8 +28,8 @@ export function SettingsDialog({ onClose }: Props) {
   const [section, setSection] = useState<SectionKey>('storage')
   const [settings, setSettings] = useState<DesktopSettings | null>(null)
   const [drivers, setDrivers] = useState<DriverMeta[]>([])
-  const [draftDir, setDraftDir] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  /** 服务端给出的数据目录与关键文件（浏览器模式下也能显示） */
+  const [dataFiles, setDataFiles] = useState<Awaited<ReturnType<typeof serverApi.dataDir>> | null>(null)
   const [needRestart, setNeedRestart] = useState(false)
 
   const load = useCallback(async () => {
@@ -55,6 +55,14 @@ export function SettingsDialog({ onClose }: Props) {
       .catch(() => {})
   }, [])
 
+  // 数据目录和关键文件位置：桌面版/浏览器模式都从服务端拿，桌面端拿不到也没关系
+  useEffect(() => {
+    serverApi
+      .dataDir()
+      .then(setDataFiles)
+      .catch(() => {})
+  }, [])
+
   const driverDir = drivers.find((driver) => driver.install?.path)?.install?.path || ''
 
   const openDriverDir = async () => {
@@ -67,67 +75,36 @@ export function SettingsDialog({ onClose }: Props) {
     }
   }
 
-  const pick = async () => {
-    if (!api) return
-    setBusy(true)
-    try {
-      const chosen = await api.chooseDataDir()
-      if (chosen) setDraftDir(chosen)
-    } catch (err) {
-      toast.err((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const save = async () => {
-    if (!api || !draftDir) return
-    setBusy(true)
-    try {
-      const result = await api.setDataDir(draftDir)
-      if (!result.ok) {
-        toast.err(result.message || '保存失败')
-        return
-      }
-      // 数据目录换了，旧文件不会自动搬过去，提醒一次
-      toast.ok(
-        result.requiresRestart
-          ? '已保存，重启应用后生效'
-          : '已保存',
-      )
-      setNeedRestart(Boolean(result.requiresRestart))
-      setDraftDir(null)
-      await load()
-    } catch (err) {
-      toast.err((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const reset = async () => {
-    if (!api) return
-    setBusy(true)
-    try {
-      const result = await api.resetDataDir()
-      toast.ok(result.requiresRestart ? '已恢复默认位置，重启后生效' : '已恢复默认位置')
-      setNeedRestart(Boolean(result.requiresRestart))
-      setDraftDir(null)
-      await load()
-    } catch (err) {
-      toast.err((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const restart = async () => {
     if (!api) return
     if (!window.confirm('应用会立即关闭并重新启动，确定吗？')) return
     await api.relaunch()
   }
 
-  const shownDir = draftDir || settings?.dataDir || ''
+  // 数据目录只读展示：位置由程序自动管理（默认在用户目录），这里不再提供更换入口
+  // 优先用服务端返回的目录：下面「关键文件」的路径也是服务端按同一个目录拼的
+  const dataDir = dataFiles?.dir || settings?.dataDir || ''
+  const files = dataFiles?.files
+
+  const openDataDir = async () => {
+    if (!api || !dataDir) return
+    try {
+      const result = await api.openDir(dataDir)
+      if (!result.ok) toast.err(result.message || '打不开数据目录')
+    } catch (err) {
+      toast.err((err as Error).message)
+    }
+  }
+
+  const copyDataDir = async () => {
+    if (!dataDir) return
+    try {
+      await navigator.clipboard.writeText(dataDir)
+      toast.ok('路径已复制')
+    } catch {
+      toast.err('复制失败，请手动选中路径')
+    }
+  }
 
   return (
     <Modal
@@ -141,11 +118,6 @@ export function SettingsDialog({ onClose }: Props) {
           <button className="btn sm" onClick={onClose}>
             关闭
           </button>
-          {section === 'storage' && draftDir ? (
-            <button className="btn sm primary" onClick={() => void save()} disabled={busy} data-action="save-data-dir">
-              保存
-            </button>
-          ) : null}
         </>
       }
     >
@@ -167,78 +139,90 @@ export function SettingsDialog({ onClose }: Props) {
 
         <div className="settings-body">
           {section === 'storage' ? (
-            !api ? (
-              <div className="settings-note warn">
-                <Icon name="warning" size={13} />
-                <span>浏览器模式下不能修改数据位置。请使用桌面版（DBShell.exe）打开设置。</span>
-              </div>
-            ) : (
-              <>
-                <div className="settings-field">
-                  <div className="settings-label">数据文件存放位置</div>
-                  <div className="settings-desc">
-                    连接配置、SQL 历史和审计日志都存在这个目录里。换目录后<strong>不会自动搬运旧文件</strong>，
-                    需要的话请手动复制 <code>connections.json</code>、<code>key.bin</code> 等文件过去。
-                  </div>
-                  <div className="settings-path">
-                    <input className="input" value={shownDir} readOnly data-settings-data-dir />
-                    <button className="btn sm" onClick={() => void pick()} disabled={busy} data-action="choose-data-dir">
-                      选择目录
+            <>
+              {settings?.warning ? (
+                <div className="settings-note warn" data-settings-warning>
+                  <Icon name="warning" size={13} />
+                  <span>{settings.warning}</span>
+                </div>
+              ) : null}
+
+              <div className="settings-field">
+                <div className="settings-label">数据存储位置</div>
+                <div className="settings-desc">
+                  连接配置、SQL 历史、审计日志、桌面版私有视图注释和用户自装的驱动都放在这个目录里。位置由程序自动管理
+                  （默认在用户目录下，安装、升级、卸载都不会删除它），所以这里只做展示，不需要手动更换。
+                </div>
+                <div className="settings-path">
+                  <code className="settings-path-value" data-settings-data-dir>
+                    {dataDir || '读取中…'}
+                  </code>
+                  {api ? (
+                    <button className="btn sm" onClick={() => void openDataDir()} disabled={!dataDir} data-action="open-data-dir">
+                      打开目录
                     </button>
-                    <button
-                      className="btn sm"
-                      onClick={() => shownDir && settings && void api.openDir(shownDir)}
-                      disabled={!shownDir}
-                      data-action="open-data-dir"
-                    >
-                      打开
-                    </button>
-                  </div>
-                  {draftDir && draftDir !== settings?.dataDir ? (
-                    <div className="settings-note">
-                      <Icon name="info" size={13} />
-                      <span>将改为：<code>{draftDir}</code>（保存后需重启生效）</span>
-                    </div>
                   ) : null}
+                  <button className="btn sm" onClick={() => void copyDataDir()} disabled={!dataDir} data-action="copy-data-dir">
+                    复制路径
+                  </button>
                 </div>
-
-                <div className="settings-field">
-                  <div className="settings-label">当前生效目录</div>
-                  <div className="settings-kv">
-                    <span>实际使用</span>
-                    <code data-settings-active-dir>{settings?.dataDir || '-'}</code>
-                  </div>
-                  <div className="settings-kv">
-                    <span>默认位置</span>
-                    <code>{settings?.defaultDir || '-'}</code>
-                  </div>
-                  <div className="settings-kv">
-                    <span>配置文件</span>
-                    <code>{settings?.locationFile || '-'}</code>
-                  </div>
-                  <div className="settings-actions">
-                    <button className="btn sm" onClick={() => void reset()} disabled={busy} data-action="reset-data-dir">
-                      恢复默认位置
-                    </button>
-                    {settings?.customDir ? (
-                      <span className="dim">已使用自定义位置</span>
-                    ) : (
-                      <span className="dim">正在使用默认位置</span>
-                    )}
-                  </div>
-                </div>
-
-                {needRestart ? (
-                  <div className="settings-note warn">
-                    <Icon name="warning" size={13} />
-                    <span>数据位置已修改，重启应用后生效。</span>
-                    <button className="btn sm" onClick={() => void restart()} data-action="relaunch-app">
-                      立即重启
-                    </button>
+                {!api ? (
+                  <div className="settings-note">
+                    <Icon name="info" size={13} />
+                    <span>浏览器模式不能直接打开文件夹，请到桌面版（DBShell.exe）里点「打开目录」。</span>
                   </div>
                 ) : null}
-              </>
-            )
+              </div>
+
+              <div className="settings-field">
+                <div className="settings-label">关键文件</div>
+                <div className="settings-desc">出问题时可以直接按下面的路径找到对应文件。</div>
+                <div className="settings-kv">
+                  <span>连接配置</span>
+                  <code data-settings-file="connections">{files?.connections || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>密码密钥</span>
+                  <code data-settings-file="secret">{files?.secret || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>SQL 历史</span>
+                  <code data-settings-file="history">{files?.history || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>审计日志</span>
+                  <code data-settings-file="audit">{files?.audit || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>更新设置</span>
+                  <code data-settings-file="update">{files?.update || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>驱动目录</span>
+                  <code data-settings-file="drivers">{files?.drivers || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>视图私有注释（桌面版）</span>
+                  <code data-settings-file="annotations">{files?.annotations || '-'}</code>
+                </div>
+                {settings?.locationFile ? (
+                  <div className="settings-kv">
+                    <span>位置记录</span>
+                    <code data-settings-file="location">{settings.locationFile}</code>
+                  </div>
+                ) : null}
+              </div>
+
+              {needRestart ? (
+                <div className="settings-note warn">
+                  <Icon name="warning" size={13} />
+                  <span>数据位置已修改，重启应用后生效。</span>
+                  <button className="btn sm" onClick={() => void restart()} data-action="relaunch-app">
+                    立即重启
+                  </button>
+                </div>
+              ) : null}
+            </>
           ) : null}
 
           {section === 'drivers' ? (

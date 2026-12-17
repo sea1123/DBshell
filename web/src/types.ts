@@ -61,6 +61,19 @@ export interface DatabaseInfo {
   system: boolean
 }
 
+/** MySQL 系：字符集 + 默认排序规则 */
+export interface CharsetInfo {
+  name: string
+  defaultCollation?: string
+}
+
+/** MySQL 系：某个字符集下可选的排序规则 */
+export interface CollationInfo {
+  name: string
+  charset: string
+  default: boolean
+}
+
 export interface TableInfo {
   schema: string
   name: string
@@ -172,6 +185,71 @@ export interface ImportResult {
   columns?: string[]
   total?: number
   message?: string
+}
+
+/** SQL 导入/导出内容：只表结构 / 只数据 / 两者都要 */
+export type ContentMode = 'all' | 'schema' | 'data'
+
+/** 整库 SQL 导入的最终结果（老 JSON 接口和进度流接口共用；cli = 本机 mysql 命令行导入） */
+export interface DatabaseImportResult {
+  ok: boolean
+  mode?: 'cli'
+  total?: number
+  succeeded?: number
+  failed?: number
+  stoppedEarly?: boolean
+  failures?: {
+    index: number
+    status: string
+    sql?: string
+    error?: { message: string; code?: string }
+  }[]
+  exitCode?: number
+  durationMs?: number
+  bytes?: number
+  database?: string | null
+  message?: string
+  contentMode?: ContentMode
+  rolledBack?: boolean
+  committed?: boolean
+  transaction?: { wrapped: boolean; rolledBack: boolean; committed: boolean }
+  warnings?: string[]
+}
+
+/** 导入进度事件（NDJSON 流里逐行返回） */
+export interface ImportProgressEvent {
+  type: string
+  phase?: string
+  message?: string
+  index?: number
+  total?: number
+  succeeded?: number
+  failed?: number
+  inserted?: number
+  percent?: number
+  bytes?: number
+  totalBytes?: number
+  elapsedMs?: number
+}
+
+/** 导出任务状态：先在服务端生成完整文件，完成后前端再下载 */
+export interface ExportJobState {
+  id: string
+  kind: 'database' | 'table'
+  status: 'running' | 'done' | 'error'
+  fileName: string
+  bytes: number
+  rows: number
+  phase: string
+  objectDone: number
+  objectTotal: number
+  objectName: string
+  estimatedRows: number | null
+  percent: number | null
+  startedAt: number
+  finishedAt: number | null
+  elapsedMs: number
+  error?: { message: string; code?: string; detail?: string } | null
 }
 /** 表结构详情（「结构」页用） */
 export interface TableDetail {
@@ -456,6 +534,12 @@ export interface UserGrants {
   available: { server: string[]; schema: string[] }
   roleAttrs?: Record<string, boolean>
   limits?: DbUser['limits']
+  /** 当前账号权限不足，读到的权限信息不完整（Oracle / 达梦） */
+  permissionLimited?: boolean
+  limitedReason?: string
+  /** 当前账号能不能建用户 / 授予系统权限（Oracle） */
+  canCreateUser?: boolean
+  canGrant?: boolean
 }
 
 /** 提交给后端的新建/修改用户表单 */
@@ -620,7 +704,33 @@ export interface BinlogEventsResult {
   file: string
   items?: Array<{ logName: string; pos: number; eventType: string; serverId: number; endPos: number; info: string }>
 }
-/* ---------------- binlog 回滚 ---------------- */
+/* ---------------- 自动回滚（按驱动） ---------------- */
+
+/** 回滚来源：MySQL binlog / Oracle LogMiner / 达梦闪回 / SQL Server CDC / SQLite .bak */
+export type RollbackSource = 'binlog' | 'logminer' | 'flashback' | 'cdc' | 'backup' | 'none'
+
+export interface RollbackInfoResult {
+  ok: boolean
+  available: boolean
+  source: RollbackSource
+  label?: string
+  reason?: string
+  hint?: string
+  /** 可复制的开启步骤（dm.ini / sp_cdc_enable_db /PG 审计触发器示例等） */
+  setupSql?: string
+  config?: Record<string, string>
+  warnings?: string[]
+  notes?: string[]
+  defaults?: { minutes?: number }
+  /** MySQL / MariaDB 的 binlog 文件列表 */
+  files?: Array<{ name: string; size: number; encrypted?: string }>
+  /** SQLite 的 .bak 备份信息 */
+  backup?: { path: string; size: number; mtimeMs: number }
+  current?: { path: string; size: number; mtimeMs: number } | null
+  canRestoreBackup?: boolean
+  /** SQL Server CDC 已捕获的表 */
+  tables?: Array<{ schema: string; table: string; captureInstance: string }>
+}
 
 export interface RollbackStatement {
   op: 'insert' | 'update' | 'delete'
@@ -628,11 +738,17 @@ export interface RollbackStatement {
   table: string
   database: string
   when?: string | null
+  scn?: number
+  rowId?: string
+  transactionId?: string
 }
 
 export interface RollbackPreviewResult {
   ok: boolean
   available: boolean
+  source?: RollbackSource
+  label?: string
+  file?: string
   reason?: string
   hint?: string
   message?: string
@@ -642,4 +758,69 @@ export interface RollbackPreviewResult {
   range?: { start: string | null; stop: string | null }
   binlogPath?: string
   binary?: string
+  restoreOnly?: boolean
+}
+
+/* ---------------- 导入文件转换 ---------------- */
+
+export type ConvertColumnType = 'text' | 'number' | 'date'
+export type ConvertColumnSettingType = 'auto' | ConvertColumnType
+export type ConvertFormat = 'sql' | 'csv' | 'json' | 'xlsx'
+
+export interface ConvertSheetInfo {
+  name: string
+  rowCount: number
+  colCount: number
+  empty: boolean
+  suggestedHeaderRow: number
+  fixedHeaderRow: number | null
+}
+
+export interface ConvertUploadInfo {
+  id: string
+  fileName: string
+  ext: string
+  kind: 'excel' | 'text' | 'json'
+  size: number
+  sheets: ConvertSheetInfo[]
+  maxMb?: number
+  formats?: string[]
+}
+
+export interface ConvertColumnInfo {
+  index: number
+  name: string
+  sourceName: string
+  hasHeader: boolean
+  inferredType: ConvertColumnType
+}
+
+export interface ConvertPreview {
+  sheet: string
+  headerRow: number
+  suggestedHeaderRow: number
+  fixedHeaderRow: number | null
+  sheetRowCount: number
+  totalRows: number
+  colCount: number
+  columns: ConvertColumnInfo[]
+  previewRows: string[][]
+  fileNameBase: string
+}
+
+export interface ConvertColumnSetting {
+  index: number
+  name: string
+  type: ConvertColumnSettingType
+  include: boolean
+}
+
+export interface ConvertRunPayload {
+  uploadId: string
+  sheet: string
+  headerRow: 'auto' | number
+  columns: ConvertColumnSetting[]
+  format: ConvertFormat
+  dialect?: string
+  table?: string
 }

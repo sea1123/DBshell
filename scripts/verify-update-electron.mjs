@@ -30,6 +30,13 @@ const electronPath = require('electron')
  */
 const appBinary = process.env.DBSHELL_E2E_BIN ? path.resolve(process.env.DBSHELL_E2E_BIN) : ''
 const appVersion = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).version
+/** 假更新的版本号：永远比当前版本高一个 patch，发版后这个测试不会因为版本号变化而失效 */
+const fakeVersion = (() => {
+  const parts = appVersion.split('.').map((n) => Number(n) || 0)
+  while (parts.length < 3) parts.push(0)
+  parts[2] += 1
+  return parts.join('.')
+})()
 const SHOT_DIR = path.resolve('shots')
 
 const failures = []
@@ -175,7 +182,7 @@ function startFeed(payload, port) {
     const url = (req.url || '/').split('?')[0]
     if (url === '/latest.json') {
       const manifest = {
-        version: '0.5.0',
+        version: fakeVersion,
         url: `http://127.0.0.1:${port}/${payload.name}`,
         sha256: payload.sha256,
         size: payload.size,
@@ -237,7 +244,7 @@ async function main() {
   fs.mkdirSync(dataDir, { recursive: true })
   fs.mkdirSync(downloadDir, { recursive: true })
 
-  const payload = makePayload(feedDir, '0.5.0')
+  const payload = makePayload(feedDir, fakeVersion)
   const feedPort = await freePort()
   const feed = await startFeed(payload, feedPort)
   const cdpPort = await freePort()
@@ -286,7 +293,7 @@ async function main() {
     check(popped, '静默检查发现新版本后自动弹出更新弹窗')
     console.log(`   · 弹窗出现耗时约 ${Date.now() - launchAt} ms（从进程启动算起）`)
     const title = await cdp.text('.modal-title')
-    check(title.includes('0.5.0'), `弹窗标题带新版本号（${title.trim()}）`)
+    check(title.includes(fakeVersion), `弹窗标题带新版本号（${title.trim()}）`)
     const modalText = await cdp.text('.modal')
     check(modalText.includes(appVersion), `弹窗显示当前版本 ${appVersion}`)
     check(modalText.includes('修复：自动回滚文件列表不刷新'), '展示远端更新说明')
@@ -325,7 +332,7 @@ async function main() {
     await cdp.screenshot(path.join(SHOT_DIR, 'update-13-electron-installing.png'))
 
     const logText = appLog.join('')
-    check(logText.includes(`本地 ${appVersion} / 远端 0.5.0`), '主进程读到正确的新版本号')
+    check(logText.includes(`本地 ${appVersion} / 远端 ${fakeVersion}`), '主进程读到正确的新版本号')
     check(/\[dry-run\] .*\/S --updated --force-run/.test(logText), '按 /S --updated --force-run 准备静默安装')
     check(/状态 -> ready/.test(logText), '主进程状态机走到 ready')
     // 启动时的自动检查必须静默：不进 checking 状态，界面才不会每次启动都转圈
@@ -339,7 +346,7 @@ async function main() {
     }
 
     // 下载下来的文件确实落在临时目录
-    const downloaded = path.join(os.tmpdir(), 'dbshell-update', '0.5.0', 'DBShell-0.5.0-setup.exe')
+    const downloaded = path.join(os.tmpdir(), 'dbshell-update', fakeVersion, `DBShell-${fakeVersion}-setup.exe`)
     check(fs.existsSync(downloaded), '安装包已下载到临时目录')
     if (fs.existsSync(downloaded)) {
       check(fs.statSync(downloaded).size === payload.size, '下载文件大小与远端一致')

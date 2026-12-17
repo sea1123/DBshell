@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { Connection, RollbackPreviewResult } from '../types'
+import type { Connection, RollbackInfoResult } from '../types'
 import { api } from '../api'
 import { Icon } from '../components/Icon'
 import { useToast } from '../components/Toast'
@@ -8,10 +8,12 @@ import { RollbackSection } from './RollbackSection'
 interface Props {
   conn: Connection
   database: string
-  /** 可选数据库列表：工具标签可能没带库，让用户在这里选 */
-  databases?: string[]
-  onPickDatabase?: (name: string) => void
   onLoadSql: (sql: string, database?: string) => void
+  /** 驱动能力：能否显示 binlog / 自动回滚页签 */
+  canBinlog?: boolean
+  canRollback?: boolean
+  /** 能显示慢 SQL / 锁页签（SQLite 只有回滚） */
+  canDiagnose?: boolean
 }
 
 type TabKey = 'slow' | 'locks' | 'binlog' | 'rollback'
@@ -27,17 +29,26 @@ const TABS: { key: TabKey; label: string; icon: 'warning' | 'lock' | 'external' 
 export function DiagnosePanel({
   conn,
   database: incomingDatabase,
-  databases = [],
-  onPickDatabase,
   onLoadSql,
+  canBinlog = false,
+  canRollback = false,
+  canDiagnose = false,
 }: Props) {
   // 工具标签可能没带库，退回连接自身的默认库
   const database = incomingDatabase || conn.database || ''
-  // binlog / 自动回滚与 InnoDB / slow_query_log 开关是 MySQL 专属，其它库只显示慢 SQL 与锁
   const isMysql = ['mysql', 'mariadb', 'tidb'].includes(conn.driver)
-  const tabs = isMysql ? TABS : TABS.filter((item) => item.key !== 'binlog' && item.key !== 'rollback')
+  const showDiagnose = canDiagnose || isMysql
+  const showRollback = canRollback || isMysql
+  const showBinlog = canBinlog || isMysql
+  const tabs = TABS.filter(
+    (item) =>
+      (item.key !== 'slow' || showDiagnose) &&
+      (item.key !== 'locks' || showDiagnose) &&
+      (item.key !== 'binlog' || showBinlog) &&
+      (item.key !== 'rollback' || showRollback),
+  )
   const toast = useToast()
-  const [tab, setTab] = useState<TabKey>('slow')
+  const [tab, setTab] = useState<TabKey>(showDiagnose ? 'slow' : 'rollback')
   const [loading, setLoading] = useState(false)
 
   const [slow, setSlow] = useState<Awaited<ReturnType<typeof api.slowQueries>> | null>(null)
@@ -46,30 +57,32 @@ export function DiagnosePanel({
   const [binlog, setBinlog] = useState<Awaited<ReturnType<typeof api.binlogInfo>> | null>(null)
   const [events, setEvents] = useState<Awaited<ReturnType<typeof api.binlogEvents>> | null>(null)
   const [activeFile, setActiveFile] = useState<string | null>(null)
+  const [rollbackInfo, setRollbackInfo] = useState<RollbackInfoResult | null>(null)
+  const [rollbackLoading, setRollbackLoading] = useState(false)
   /** 开关请求进行中 */
   const [switchBusy, setSwitchBusy] = useState(false)
 
   const loadSlow = useCallback(async () => {
     setLoading(true)
     try {
-      setSlow(await api.slowQueries({ connectionId: conn.id, database, minSeconds, limit: 200 }))
+      setSlow(await api.slowQueries({ connectionId: conn.id, database: '', minSeconds, limit: 200 }))
     } catch (err) {
       toast.err((err as Error).message)
     } finally {
       setLoading(false)
     }
-  }, [conn.id, database, minSeconds, toast])
+  }, [conn.id, minSeconds, toast])
 
   const loadLocks = useCallback(async () => {
     setLoading(true)
     try {
-      setLocks(await api.locks({ connectionId: conn.id, database }))
+      setLocks(await api.locks({ connectionId: conn.id, database: '' }))
     } catch (err) {
       toast.err((err as Error).message)
     } finally {
       setLoading(false)
     }
-  }, [conn.id, database, toast])
+  }, [conn.id, toast])
 
   const loadBinlog = useCallback(async () => {
     setLoading(true)
@@ -82,13 +95,39 @@ export function DiagnosePanel({
     }
   }, [conn.id, database, toast])
 
+  const loadRollback = useCallback(async () => {
+    setRollbackLoading(true)
+    try {
+      setRollbackInfo(await api.rollbackInfo({ connectionId: conn.id, database }))
+    } catch (err) {
+      toast.err((err as Error).message)
+      setRollbackInfo(null)
+    } finally {
+      setRollbackLoading(false)
+    }
+  }, [conn.id, database, toast])
+
   useEffect(() => {
-    // 四个页签一次全加载：切过去时数据已经在了，不用等（binlog 只有 MySQL 系有）
-    void loadSlow()
-    void loadLocks()
-    if (isMysql) void loadBinlog()
+    // 慢 SQL / 锁按连接（不限定数据库）重新拉取
+    if (showDiagnose) {
+      void loadSlow()
+      void loadLocks()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn.id])
+
+  useEffect(() => {
+    // binlog / 自动回滚按连接上下文库加载
+    if (showBinlog) void loadBinlog()
+    if (showRollback) void loadRollback()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conn.id, database])
+
+  // 当前页签被能力过滤掉时（例如 SQLite 只有自动回滚），自动切到第一个可用页签
+  useEffect(() => {
+    if (!tabs.some((item) => item.key === tab) && tabs.length) setTab(tabs[0].key)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn.id, canDiagnose, canRollback, canBinlog])
 
   /** 调运行时开关（慢查询日志 / log_output / long_query_time） */
   const toggleSwitch = async (
@@ -152,30 +191,18 @@ export function DiagnosePanel({
           </button>
         ))}
         <div className="tool-spacer" />
-        {databases.length && onPickDatabase ? (
-          <select
-            className="context-select"
-            value={database}
-            onChange={(event) => onPickDatabase(event.target.value)}
-            title="选择数据库"
-            data-diag-database
-          >
-            <option value="">选择数据库…</option>
-            {databases.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        ) : null}
+        <span className="tool-connection" data-tool-connection>
+          当前连接：{conn.name}
+        </span>
         <button
           className="btn sm"
           onClick={() => {
             if (tab === 'slow') void loadSlow()
             if (tab === 'locks') void loadLocks()
-            if (tab === 'binlog' || tab === 'rollback') void loadBinlog()
+            if (tab === 'binlog') void loadBinlog()
+            if (tab === 'rollback') void loadRollback()
           }}
-          disabled={loading}
+          disabled={loading || rollbackLoading}
         >
           <Icon name="refresh" size={12} />
           刷新
@@ -603,32 +630,20 @@ export function DiagnosePanel({
         ) : null}
         {/* ---------- 自动回滚 ---------- */}
         {tab === 'rollback' ? (
-          <>
-            <div className="tool-subbar">
-              <span className="dim">
-                选一个 binlog 文件和时间范围，生成「回到该时刻之前」的逆向 SQL；执行时整体一个事务
-              </span>
-            </div>
-            {binlog && binlog.available === false ? (
-              <div className="tool-empty">
-                <Icon name="warning" size={24} />
-                <div className="big">{binlog.reason}</div>
-                {binlog.hint ? <div className="mono hint-block">{binlog.hint}</div> : null}
-              </div>
-            ) : (
-              <RollbackSection
-                activeFile={activeFile}
-                database={database}
-                connectionId={conn.id}
-                files={(binlog?.files ?? []).map((file) => file.name)}
-                onPickFile={(name) => void openFile(name)}
-                onDone={() => {
-                  void loadBinlog()
-                  if (activeFile) void openFile(activeFile)
-                }}
-              />
-            )}
-          </>
+          <RollbackSection
+            connectionId={conn.id}
+            database={database}
+            driver={conn.driver}
+            info={rollbackInfo}
+            loading={rollbackLoading}
+            onRefresh={() => void loadRollback()}
+            onDone={() => {
+              void loadRollback()
+              if (canBinlog || isMysql) void loadBinlog()
+              if (activeFile) void openFile(activeFile)
+            }}
+            onLoadSql={onLoadSql}
+          />
         ) : null}
       </div>
     </div>

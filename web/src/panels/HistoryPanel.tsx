@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import { Icon } from '../components/Icon'
 import { DateRangePicker } from '../components/DateRangePicker'
@@ -58,11 +58,12 @@ interface HistoryItem {
 
 interface Props {
   connectionId?: string
+  connectionName?: string
   onLoadSql: (sql: string, database?: string) => void
 }
 
 /** SQL 历史：时间筛选 + 增删改查筛选（可多选）+ 行多选 */
-export function HistoryPanel({ connectionId, onLoadSql }: Props) {
+export function HistoryPanel({ connectionId, connectionName, onLoadSql }: Props) {
   const toast = useToast()
   const [timeRange, setTimeRange] = useState('7d')
   /** 自选日期范围：一旦选中就覆盖预设 */
@@ -84,6 +85,7 @@ export function HistoryPanel({ connectionId, onLoadSql }: Props) {
         from: customRange.start ? customRange.start.getTime() : rangeToMs(timeRange),
         to: customRange.end ? customRange.end.getTime() : undefined,
         kinds,
+        connectionId: connectionId || undefined,
         keyword: keyword.trim() || undefined,
         limit: 800,
       })
@@ -94,12 +96,12 @@ export function HistoryPanel({ connectionId, onLoadSql }: Props) {
     } finally {
       setLoading(false)
     }
-  }, [timeRange, customRange, kinds, keyword, toast])
+  }, [timeRange, customRange, kinds, connectionId, keyword, toast])
 
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeRange, customRange, kinds])
+  }, [timeRange, customRange, kinds, connectionId])
 
   // 数据目录只取一次
   useEffect(() => {
@@ -120,7 +122,6 @@ export function HistoryPanel({ connectionId, onLoadSql }: Props) {
   }
 
   const allSelected = items.length > 0 && selected.length === items.length
-
   const removeSelected = async () => {
     if (!selected.length) return
     try {
@@ -261,6 +262,9 @@ export function HistoryPanel({ connectionId, onLoadSql }: Props) {
             清空历史
           </button>
         </div>
+        <span className="tool-connection" data-tool-connection>
+          当前连接：{connectionName || '未选择连接'}
+        </span>
       </div>
 
       <div className="history-path">

@@ -7,6 +7,12 @@ import type { IconName } from './Icon'
 import { Menu } from './Menu'
 import type { MenuItem } from './Menu'
 import { useToast } from './Toast'
+import {
+  loadViewAnnotations,
+  readViewAnnotation,
+  viewAnnotationKey,
+  VIEW_ANNOTATIONS_EVENT,
+} from '../view-annotations'
 
 export interface DbLoadState {
   status: 'idle' | 'loading' | 'ready' | 'error'
@@ -149,6 +155,7 @@ export function Sidebar({
   const [triggerStates, setTriggerStates] = useState<Record<string, LoadState<TriggerInfo>>>({})
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const [selectedTable, setSelectedTable] = useState<string | null>(null)
+  const [, setAnnotationsVersion] = useState(0)
 
   // 搜索：作用范围是「当前选中的数据库」
   const [selectedDb, setSelectedDb] = useState<{ connId: string; database: string } | null>(null)
@@ -156,6 +163,13 @@ export function Sidebar({
   const [searchState, setSearchState] = useState<{ loading: boolean; error?: string; results?: SearchResultItem[] }>({
     loading: false,
   })
+
+  useEffect(() => {
+    void loadViewAnnotations().then(() => setAnnotationsVersion((version) => version + 1))
+    const sync = () => setAnnotationsVersion((version) => version + 1)
+    window.addEventListener(VIEW_ANNOTATIONS_EVENT, sync)
+    return () => window.removeEventListener(VIEW_ANNOTATIONS_EVENT, sync)
+  }, [])
 
   useEffect(() => {
     const keyword = searchText.trim()
@@ -177,7 +191,24 @@ export function Sidebar({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [searchText, selectedDb])
+    // refreshSignal 变化 = 表结构发生了操作（建表/删表/复制表…）或手动刷新，
+    // 搜索结果要跟着重查，否则左边还留着已经删掉的表、看不到新增的表
+  }, [searchText, selectedDb, refreshSignal])
+
+  /**
+   * 当前连接变了（点了别的连接或别的标签页）：
+   * 之前选中的库/表属于旧连接时清掉，否则搜索框和「新建查询」还会用旧库。
+   */
+  useEffect(() => {
+    if (!activeConnId) return
+    setSelectedDb((prev) => (prev && prev.connId !== activeConnId ? null : prev))
+    setSelectedTable((prev) => (prev && !prev.startsWith(`${activeConnId}::`) ? null : prev))
+  }, [activeConnId])
+
+  // 库选中被清掉时搜索关键词也一起清，免得输入框里留着一串搜不了的词
+  useEffect(() => {
+    if (!selectedDb) setSearchText('')
+  }, [selectedDb])
 
   const toggle = useCallback((key: string, fallback = false) => {
     setExpanded((prev) => ({ ...prev, [key]: !(prev[key] ?? fallback) }))
@@ -259,6 +290,20 @@ export function Sidebar({
     onLoadDatabases(activeConnId)
   }, [activeConnId, onLoadDatabases])
 
+  /**
+   * 展开的每条连接都要把库列表读出来，而不是只读「当前连接」：
+   * 之前只按 activeConnId 自动加载，点开别的连接的箭头会一直停在
+   * 「正在读取数据库列表…」，必须手动点一次「刷新库列表」。
+   */
+  const openConnIds = connections
+    .filter((conn) => expanded[`conn:${conn.id}`])
+    .map((conn) => conn.id)
+    .join(',')
+  useEffect(() => {
+    if (!openConnIds) return
+    for (const id of openConnIds.split(',')) onLoadDatabases(id)
+  }, [openConnIds, onLoadDatabases])
+
   useEffect(() => {
     if (refreshSignal === 0) return
     setTableStates({})
@@ -318,12 +363,10 @@ export function Sidebar({
 
   /* ---------------- 右键菜单 ---------------- */
 
-  const openConnMenu = (conn: Connection, event: React.MouseEvent) => {
-    event.stopPropagation()
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const openConnMenu = (conn: Connection, x: number, y: number) => {
     setMenu({
-      x: rect.right + 4,
-      y: rect.bottom + 2,
+      x,
+      y,
       items: [
         { label: '新建数据库…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onCreateDatabase(conn) },
         { label: '用户管理…', icon: 'eye', disabled: !can(conn, 'users'), onClick: () => onManageUsers(conn) },
@@ -656,6 +699,9 @@ export function Sidebar({
       table.rows != null ? `约 ${table.rows} 行` : null,
       formatBytes(table.bytes) ? `大小：${formatBytes(table.bytes)}` : null,
     ].filter(Boolean)
+    const privateAlias = table.type === 'view'
+      ? readViewAnnotation(viewAnnotationKey(conn.id, database, table.schema, table.name)).alias?.trim()
+      : ''
 
     return (
       <div key={rowKey}>
@@ -687,6 +733,7 @@ export function Sidebar({
           </span>
           <Icon name={table.type === 'view' ? 'view' : 'table'} size={13} className="tree-icon" />
           <span className="tree-label">{table.name}</span>
+          {privateAlias ? <span className="tree-private-alias" title={`仅自己可见：${privateAlias}`}>· {privateAlias}</span> : null}
           {table.comment ? <span className="tree-comment" title={table.comment}>- {table.comment}</span> : null}
           <span className="tree-meta">
             {table.columns != null ? `${table.columns}列` : ''}
@@ -1130,7 +1177,19 @@ export function Sidebar({
                 className={`conn-row ${activeConnId === conn.id ? 'active' : ''}`}
                 data-node="conn"
                 data-name={conn.name}
+                onContextMenu={(event) => {
+                  // 右键连接行 = 和「…」按钮同一份菜单
+                  event.preventDefault()
+                  event.stopPropagation()
+                  openConnMenu(conn, event.clientX, event.clientY)
+                }}
                 onClick={() => {
+                  // 点连接 = 切到这条连接：别的连接的库/表选中与搜索都要让位
+                  if (selectedDb && selectedDb.connId !== conn.id) {
+                    setSelectedDb(null)
+                    setSearchText('')
+                  }
+                  if (selectedTable && !selectedTable.startsWith(`${conn.id}::`)) setSelectedTable(null)
                   onActivate(conn)
                   setExpanded((prev) => ({ ...prev, [connKey]: true }))
                 }}
@@ -1162,7 +1221,15 @@ export function Sidebar({
                   </span>
                 </div>
                 <div className="conn-actions">
-                  <button className="mini-btn" onClick={(event) => openConnMenu(conn, event)} title="更多操作">
+                  <button
+                    className="mini-btn"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+                      openConnMenu(conn, rect.right + 4, rect.bottom + 2)
+                    }}
+                    title="更多操作"
+                  >
                     <Icon name="more" size={14} />
                   </button>
                 </div>

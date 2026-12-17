@@ -1,8 +1,9 @@
 import type {
-  ColumnInfo, Connection, ConnectionInput, DatabaseInfo, DbUser, DdlResult, DriverMeta, ExportFormat, ImportResult,
+  CharsetInfo, CollationInfo, ColumnInfo, Connection, ConnectionInput, ContentMode, DatabaseImportResult, DatabaseInfo, DbUser, DdlResult, DriverMeta, ExportFormat, ExportJobState, ImportProgressEvent, ImportResult,
   QueryResponse, RowMutationResult, RoutineInfo, SearchResultItem, TableDetail, TableInfo, TableSpec, TestResult,
   TriggerInfo, UserGrants, UserPayload, HistoryRecord, AuditRecord, AnalysisResult, SlowQueryResult, TableChildren, IndexInfo, IndexChange,
-  LocksResult, BinlogInfoResult, BinlogEventsResult, RollbackPreviewResult, RollbackStatement,
+  LocksResult, BinlogInfoResult, BinlogEventsResult, RollbackInfoResult, RollbackPreviewResult, RollbackStatement,
+  ConvertUploadInfo, ConvertPreview, ConvertRunPayload,
 } from './types'
 
 export class ApiError extends Error {
@@ -56,6 +57,141 @@ const qs = (params: Record<string, string | number | undefined>) => {
   return s ? `?${s}` : ''
 }
 
+/** 进度流：请求体由调用方决定，响应是逐行 JSON（NDJSON） */
+async function streamNdjson<T>(
+  path: string,
+  init: RequestInit,
+  onProgress?: (event: ImportProgressEvent) => void,
+): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`/api${path}`, init)
+  } catch (err) {
+    throw new ApiError(`无法连接后端服务，请确认服务仍在运行（${(err as Error).message}）`)
+  }
+  if (!res.ok) {
+    const text = await res.text()
+    let data: any = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = null
+    }
+    const error = data?.error || {}
+    throw new ApiError(error.message || `导入失败（HTTP ${res.status}）`, res.status, error.code, error.detail)
+  }
+  if (!res.body) throw new ApiError('当前环境不支持读取导入进度')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let final: any = null
+  const consume = (line: string) => {
+    const text = line.trim()
+    if (!text) return
+    let event: any
+    try {
+      event = JSON.parse(text)
+    } catch {
+      return
+    }
+    if (event?.type === 'result') {
+      final = event.result
+    } else if (event?.type === 'error') {
+      const error = event.error || {}
+      throw new ApiError(error.message || '导入失败', 0, error.code, error.detail)
+    } else if (onProgress) {
+      onProgress(event as ImportProgressEvent)
+    }
+  }
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index = buffer.indexOf('\n')
+      while (index >= 0) {
+        consume(buffer.slice(0, index))
+        buffer = buffer.slice(index + 1)
+        index = buffer.indexOf('\n')
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) consume(buffer)
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    throw new ApiError(`读取导入进度失败（${(err as Error).message}）`)
+  }
+  if (!final) throw new ApiError('导入结束但没有收到最终结果')
+  return final as T
+}
+
+/** 导入进度流：请求体是原始文本，响应是逐行 JSON（NDJSON） */
+function streamImport(
+  path: string,
+  content: string,
+  onProgress?: (event: ImportProgressEvent) => void,
+): Promise<any> {
+  return streamNdjson<any>(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: content,
+    },
+    onProgress,
+  )
+}
+
+function apiErrorFromText(text: string, status: number, fallback: string): ApiError {
+  let data: any = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  const error = data?.error || {}
+  return new ApiError(error.message || `${fallback}（HTTP ${status}）`, status, error.code, error.detail)
+}
+
+/** 导入转换：上传原始二进制文件（不走 JSON base64） */
+async function uploadConvertFile(file: File): Promise<ConvertUploadInfo> {
+  let res: Response
+  try {
+    res = await fetch(`/api/convert/uploads?fileName=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: await file.arrayBuffer(),
+    })
+  } catch (err) {
+    throw new ApiError(`无法连接后端服务，请确认服务仍在运行（${(err as Error).message}）`)
+  }
+  const text = await res.text()
+  if (!res.ok) throw apiErrorFromText(text, res.status, '上传失败')
+  try {
+    return JSON.parse(text) as ConvertUploadInfo
+  } catch {
+    throw new ApiError('上传成功但返回内容无法解析')
+  }
+}
+
+/** 导入转换：取转换后的文件字节（文件名由调用方决定） */
+async function convertToBlob(payload: ConvertRunPayload): Promise<Blob> {
+  let res: Response
+  try {
+    res = await fetch('/api/convert/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, delivery: 'file' }),
+    })
+  } catch (err) {
+    throw new ApiError(`无法连接后端服务，请确认服务仍在运行（${(err as Error).message}）`)
+  }
+  if (!res.ok) throw apiErrorFromText(await res.text(), res.status, '转换失败')
+  return res.blob()
+}
+
 export const api = {
   meta: () => request<{ drivers: DriverMeta[] }>('/meta'),
 
@@ -101,6 +237,10 @@ export const api = {
 
   listDatabases: (id: string) =>
     request<{ databases: DatabaseInfo[]; serverVersion?: string | null }>(`/connections/${id}/databases`),
+
+  /** MySQL 系新建数据库用：字符集与各自的排序规则列表 */
+  listCollations: (id: string) =>
+    request<{ charsets: CharsetInfo[]; collations: CollationInfo[] }>(`/connections/${id}/collations`),
 
   createDatabase: (payload: { connectionId: string; name: string; charset?: string; collation?: string }) =>
     request<{ ok: boolean; database: string; sql: string }>(`/connections/${payload.connectionId}/databases`, {
@@ -199,6 +339,8 @@ export const api = {
       content: string
       columns?: string[]
       options?: { delimiter?: string; hasHeader?: boolean }
+      contentMode?: ContentMode
+      transaction?: boolean
     },
   ) =>
     request<ImportResult>('/import', {
@@ -206,10 +348,51 @@ export const api = {
       body: JSON.stringify({ connectionId, ...payload }),
     }),
 
+  /** 单表导入（进度流，原始文本请求体） */
+  importDataStream: (
+    connectionId: string,
+    payload: {
+      database: string
+      schema?: string
+      table: string
+      format: string
+      content: string
+      columns?: string[]
+      options?: { delimiter?: string; hasHeader?: boolean }
+      contentMode?: ContentMode
+      transaction?: boolean
+    },
+    onProgress?: (event: ImportProgressEvent) => void,
+  ) =>
+    streamImport(
+      `/import/stream${qs({
+        connectionId,
+        database: payload.database,
+        schema: payload.schema,
+        table: payload.table,
+        format: payload.format,
+        delimiter: payload.options?.delimiter,
+        hasHeader: payload.options?.hasHeader === false ? '0' : '1',
+        columns: payload.columns?.length ? JSON.stringify(payload.columns) : undefined,
+        contentMode: payload.format === 'sql' ? payload.contentMode : undefined,
+        transaction: payload.format === 'sql' && payload.transaction ? '1' : undefined,
+      })}`,
+      payload.content,
+      onProgress,
+    ) as Promise<ImportResult>,
+
   /* ---------------- SQL 历史 / 审计 ---------------- */
 
-  queryHistory: (filters: { from?: number; to?: number; kinds?: string[]; keyword?: string; limit?: number }) =>
-    request<{ total: number; items: HistoryRecord[] }>(
+  queryHistory: (filters: {
+    from?: number
+    to?: number
+    kinds?: string[]
+    keyword?: string
+    database?: string
+    connectionId?: string
+    limit?: number
+  }) =>
+    request<{ total: number; items: HistoryRecord[]; databases: string[] }>(
       `/history${qs({ ...filters, kinds: filters.kinds?.length ? filters.kinds.join(',') : undefined })}`,
     ),
 
@@ -221,14 +404,42 @@ export const api = {
 
   clearHistory: () => request<{ ok: boolean; deleted: number }>('/history/clear', { method: 'POST' }),
 
-  queryAudit: (filters: { from?: number; to?: number; ops?: string[]; keyword?: string; limit?: number }) =>
-    request<{ total: number; items: AuditRecord[]; stats: { total: number; latest: number | null } }>(
+  queryAudit: (filters: {
+    from?: number
+    to?: number
+    ops?: string[]
+    keyword?: string
+    database?: string
+    connectionId?: string
+    limit?: number
+  }) =>
+    request<{
+      total: number
+      items: AuditRecord[]
+      databases: string[]
+      stats: { total: number; latest: number | null }
+    }>(
       `/audit${qs({ ...filters, ops: filters.ops?.length ? filters.ops.join(',') : undefined })}`,
     ),
 
   clearAudit: () => request<{ ok: boolean; deleted: number }>('/audit/clear', { method: 'POST' }),
   dataDir: () =>
-    request<{ dir: string; files: { audit: string; history: string; connections: string } }>('/data-dir'),
+    request<{
+      dir: string
+      files: {
+        audit: string
+        history: string
+        connections: string
+        /** 密码加密密钥 key.bin */
+        secret: string
+        /** 自动更新配置 update.json */
+        update: string
+        /** 用户自装驱动的目录 drivers/ */
+        drivers: string
+        /** 桌面版本机私有视图注释 view-annotations.json */
+        annotations: string
+      }
+    }>('/data-dir'),
 
   /* ---------------- 诊断 ---------------- */
 
@@ -282,10 +493,52 @@ export const api = {
       '/binlog/rollback/execute',
       { method: 'POST', body: JSON.stringify({ ...payload, confirm: true }) },
     ),
+
+  /* ---------------- 自动回滚（按驱动） ---------------- */
+
+  /** 当前连接的回滚来源、可用性、开启步骤 */
+  rollbackInfo: (payload: { connectionId: string; database?: string }) =>
+    request<RollbackInfoResult>('/rollback/info', { method: 'POST', body: JSON.stringify(payload) }),
+
+  /** 生成「回到时间窗之前」的逆向 SQL（SQLite 只返回 restoreOnly 说明） */
+  rollbackPreview: (payload: {
+    connectionId: string
+    database?: string
+    /** 只有 MySQL / MariaDB 需要；不传则用最新 binlog */
+    file?: string
+    startTime?: string
+    stopTime?: string
+    tables?: string[]
+  }) => request<RollbackPreviewResult>('/rollback/preview', { method: 'POST', body: JSON.stringify(payload) }),
+
+  /** 整体事务执行回滚脚本 */
+  rollbackExecute: (payload: {
+    connectionId: string
+    database?: string
+    statements: Array<{ sql: string; op?: string; table?: string }>
+  }) =>
+    request<{ ok: boolean; executed: number; failed: number; committed: boolean; statements: number; elapsedMs: number }>(
+      '/rollback/execute',
+      { method: 'POST', body: JSON.stringify({ ...payload, confirm: true }) },
+    ),
+
+  /** SQLite 专用：从 .bak 整库恢复（恢复前会另存 .before-restore-*） */
+  rollbackRestore: (payload: { connectionId: string; database?: string }) =>
+    request<{
+      ok: boolean
+      restored: boolean
+      backupPath: string
+      safetyPath: string | null
+      bytes: number
+      mtimeMs: number | null
+      message?: string
+    }>('/rollback/restore', { method: 'POST', body: JSON.stringify({ ...payload, confirm: true }) }),
   /* ---------------- 用户管理 ---------------- */
 
   listUsers: (connectionId: string) =>
-    request<{ driver: string; users: DbUser[] }>(`/connections/${connectionId}/users`),
+    request<{ driver: string; users: DbUser[]; permissionLimited?: boolean; limitedReason?: string }>(
+      `/connections/${connectionId}/users`,
+    ),
 
   getUserGrants: (connectionId: string, name: string, host: string) =>
     request<UserGrants>(`/connections/${connectionId}/users/${encodeURIComponent(name)}/grants${qs({ host })}`),
@@ -322,19 +575,78 @@ export const api = {
   /** 整库导入：把 .sql 脚本逐条执行 */
   importDatabase: (
     connectionId: string,
-    payload: { database?: string; content: string; stopOnError?: boolean },
+    payload: { database?: string; content: string; stopOnError?: boolean; contentMode?: ContentMode; transaction?: boolean },
   ) =>
-    request<{
-      ok: boolean
-      total: number
-      succeeded: number
-      failed: number
-      stoppedEarly: boolean
-      failures: { index: number; status: string; sql?: string; error?: { message: string; code?: string } }[]
-    }>('/import/database', {
+    request<DatabaseImportResult>('/import/database', {
       method: 'POST',
       body: JSON.stringify({ connectionId, ...payload }),
     }),
+
+  /** 整库导入（进度流，原始文本请求体） */
+  importDatabaseStream: (
+    connectionId: string,
+    payload: { database?: string; stopOnError?: boolean; contentMode?: ContentMode; transaction?: boolean },
+    content: string,
+    onProgress?: (event: ImportProgressEvent) => void,
+  ) =>
+    streamImport(
+      `/import/database/stream${qs({
+        connectionId,
+        database: payload.database,
+        stopOnError: payload.stopOnError ? '1' : undefined,
+        contentMode: payload.contentMode,
+        transaction: payload.transaction ? '1' : undefined,
+      })}`,
+      content,
+      onProgress,
+    ) as Promise<DatabaseImportResult>,
+
+  /** 超过页面内上限（100MB）或手动选择的 .sql：调用本机 mysql 命令行客户端导入（NDJSON 进度流） */
+  importDatabaseCli: (
+    connectionId: string,
+    payload: {
+      database?: string
+      stopOnError?: boolean
+      filePath: string
+      contentMode?: ContentMode
+      transaction?: boolean
+    },
+    onProgress?: (event: ImportProgressEvent) => void,
+  ) =>
+    streamNdjson<DatabaseImportResult>(
+      '/import/database/cli',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId, ...payload }),
+      },
+      onProgress,
+    ),
+
+  /* ---------------- 导出任务（进度 + 完成后下载） ---------------- */
+
+  /** 创建整库 / 单表导出任务 */
+  startExportJob: (payload: {
+    kind: 'database' | 'table'
+    connectionId: string
+    database: string
+    schema?: string
+    table?: string
+    format?: string
+    where?: string
+    limit?: number
+    estimatedRows?: number
+    contentMode?: ContentMode
+  }) =>
+    request<ExportJobState>('/export/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getExportJob: (id: string) => request<ExportJobState>(`/export/jobs/${encodeURIComponent(id)}`),
+
+  /** 导出任务完成后由浏览器下载的地址 */
+  exportJobDownloadUrl: (id: string) => `/api/export/jobs/${encodeURIComponent(id)}/download`,
 
   /** 导出走浏览器下载，这里只拼 URL */
   exportUrl: (
@@ -352,6 +664,40 @@ export const api = {
     })}`,
 
   exportFormats: () => request<{ formats: ExportFormat[]; xlsxRowLimit: number }>('/export/formats'),
+
+  /* ---------------- 导入文件转换 ---------------- */
+
+  convertUpload: (file: File) => uploadConvertFile(file),
+
+  convertPreview: (payload: { uploadId: string; sheet: string; headerRow: 'auto' | number }) =>
+    request<ConvertPreview>('/convert/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** 拿规范化后的列名与数据行（直接导入数据库用） */
+  convertRows: (payload: ConvertRunPayload) =>
+    request<{ columns: string[]; rows: unknown[][]; rowCount: number; fileNameBase: string }>('/convert/run', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, delivery: 'rows' }),
+    }),
+
+  /** 取文本格式的转换结果（可复制的 SQL 语句） */
+  convertContent: (payload: ConvertRunPayload) =>
+    request<{
+      content: string
+      fileName: string
+      mime: string
+      columns: string[]
+      rowCount: number
+      format: string
+    }>('/convert/run', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, delivery: 'content' }),
+    }),
+
+  /** 取转换后的文件字节（保存文件用） */
+  convertFile: (payload: ConvertRunPayload) => convertToBlob(payload),
 
   /** 清空表（TRUNCATE，不可回滚） */
   truncateTable: (payload: {
@@ -428,6 +774,19 @@ export const api = {
     values: Array<{ column: string; value: unknown }>
   }) => request<RowMutationResult>('/rows/insert', { method: 'POST', body: JSON.stringify(payload) }),
 
+  /** 批量插入（表格「复制到表中」）：columns 与 rows 里的每一项一一对应 */
+  insertManyRows: (payload: {
+    connectionId: string
+    database?: string
+    schema?: string
+    table: string
+    columns: string[]
+    rows: unknown[][]
+  }) => request<{ ok: boolean; inserted: number }>('/rows/insert-many', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+
   runQuery: (payload: {
     connectionId: string
     database?: string
@@ -475,18 +834,22 @@ export function buildPreviewSql(
   database: string,
   schema: string,
   table: string,
-  limit = 200,
+  /** 不传/传 0 表示不加 LIMIT：表数据页要一次取全表（服务端仍有一次查询的总行数保护） */
+  limit?: number,
   filter = '',
 ) {
   const condition = String(filter || '').trim()
   const from = qualifyTable(driver, database, schema, table)
   const where = condition ? `\nWHERE ${condition}` : ''
+  const limitNumber = Number(limit)
+  const hasLimit = Number.isFinite(limitNumber) && limitNumber > 0
   if (driver === 'mssql') {
-    return `SELECT TOP ${limit} *\nFROM ${from}${where};`
+    return `SELECT ${hasLimit ? `TOP ${Math.floor(limitNumber)} ` : ''}*\nFROM ${from}${where};`
   }
   if (driver === 'oracle' || driver === 'dameng') {
+    if (!hasLimit) return `SELECT *\nFROM ${from}${where};`
     // Oracle 11g 没有 FETCH FIRST，用 ROWNUM 子查询兼容；DM8 同样适用
-    return `SELECT * FROM (\nSELECT *\nFROM ${from}${where}\n) WHERE ROWNUM <= ${limit};`
+    return `SELECT * FROM (\nSELECT *\nFROM ${from}${where}\n) WHERE ROWNUM <= ${Math.floor(limitNumber)};`
   }
-  return `SELECT *\nFROM ${from}${where}\nLIMIT ${limit};`
+  return `SELECT *\nFROM ${from}${where}${hasLimit ? `\nLIMIT ${Math.floor(limitNumber)}` : ''};`
 }

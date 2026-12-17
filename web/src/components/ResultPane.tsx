@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import type { PendingEdit, PendingRowChanges, QueryTab, StatementResult } from '../types'
 import { Icon } from './Icon'
 import { TEMPORAL_TYPES, formatNow } from '../temporal'
-import { ResultGrid, copyAsText, downloadCsv } from './ResultGrid'
+import { ResultGrid, copyAsText } from './ResultGrid'
+import { CopyRowsDialog } from './CopyRowsDialog'
 import { useToast } from './Toast'
 
 interface Props {
@@ -41,16 +42,20 @@ interface Props {
   onDismissFilterError?: () => void
   /** 驱动能力不足导致只读时的说明（优先于主键/查询形状的判断） */
   readonlyReason?: string | null
+  /** 「复制到表中」写完后通知外层（刷新已经打开的目标表标签） */
+  onRowsCopied?: (target: {
+    connectionId: string
+    database: string
+    schema: string
+    table: string
+    inserted: number
+  }) => void
 }
 
 function statementLabel(result: StatementResult, index: number): string {
   if (result.kind === 'rows') return `结果 ${index + 1}`
   if (result.kind === 'command') return `消息 ${index + 1}`
   return `错误 ${index + 1}`
-}
-
-function safeFileBase(text: string): string {
-  return text.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60)
 }
 
 /** 失败概述里显示的错误信息首行（太长就截断） */
@@ -78,6 +83,7 @@ export function ResultPane({
   filterError,
   onDismissFilterError,
   readonlyReason,
+  onRowsCopied,
 }: Props) {
   const toast = useToast()
   const [activeIndex, setActiveIndex] = useState(0)
@@ -88,6 +94,13 @@ export function ResultPane({
   const [selectedRows, setSelectedRows] = useState<number[]>([])
   /** 当前排序（点表头选升/降序），换结果集时清空 */
   const [sort, setSort] = useState<{ column: number; direction: 'asc' | 'desc' } | null>(null)
+  /** 「复制到表中」弹窗：点击时把选中的行快照下来 */
+  const [copyToTable, setCopyToTable] = useState<{
+    columns: string[]
+    sourceColumns?: string[]
+    rows: unknown[][]
+    sourceLabel?: string
+  } | null>(null)
 
   const response = tab.response
   const statements = useMemo(() => response?.statements ?? [], [response])
@@ -224,11 +237,26 @@ export function ResultPane({
     }
   }
 
-  const exportRows = () => {
-    if (!columns.length) return
-    const filename = `${safeFileBase(tab.title)}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.csv`
-    downloadCsv(filename, columns, rows)
-    toast.ok(`已导出 ${rows.length} 行到 ${filename}`)
+  /** 复制到另一张表：有行选择就只拿选中的行，没选就把全部行带过去（弹窗里会标出多少行） */
+  const openCopyRows = () => {
+    if (!columns.length || !rows.length) return
+    const picked = selectedRows.length
+      ? selectedRows
+          .slice()
+          .sort((a, b) => a - b)
+          .map((index) => rows[index])
+          .filter(Boolean)
+      : rows
+    if (!picked.length) {
+      toast.info('选中的是还没保存的新行，先把新行保存后再复制')
+      return
+    }
+    setCopyToTable({
+      columns: columns.map((column) => column.name),
+      sourceColumns: editContext?.columns,
+      rows: picked,
+      sourceLabel: tab.kind === 'table' ? tab.table || tab.title : tab.title,
+    })
   }
 
   /** 行数信息：查询标签页显示在结果头右侧 */
@@ -341,9 +369,19 @@ export function ResultPane({
           <Icon name="copy" size={13} />
           复制
         </button>
-        <button className="btn sm" onClick={exportRows} title="导出 CSV">
-          <Icon name="download" size={13} />
-          CSV
+        <button
+          className="btn sm"
+          onClick={openCopyRows}
+          title={
+            selectedRows.length
+              ? `把选中的 ${selectedRows.length} 行复制到另一张表`
+              : '把全部行复制到另一张表（先在行号上选行可只复制选中的）'
+          }
+          disabled={!rows.length || saving}
+          data-action="copy-to-table"
+        >
+          <Icon name="table" size={13} />
+          复制到表中
         </button>
       </>
     ) : null
@@ -630,7 +668,7 @@ export function ResultPane({
           </div>
         )}
 
-        {filterError ? (
+      {filterError ? (
           <div className="filter-error-dock" role="alert" data-action="filter-error">
             <div className="filter-error-head">
               <Icon name="warning" size={13} />
@@ -647,8 +685,29 @@ export function ResultPane({
             </div>
             <pre className="filter-error-body">{filterError}</pre>
           </div>
-        ) : null}
+      ) : null}
       </div>
+
+      {copyToTable ? (
+        <CopyRowsDialog
+          connectionId={tab.connectionId}
+          database={tab.database}
+          sourceLabel={copyToTable.sourceLabel}
+          columns={copyToTable.columns}
+          sourceColumns={copyToTable.sourceColumns}
+          rows={copyToTable.rows}
+          onClose={() => setCopyToTable(null)}
+          onDone={(target) =>
+            onRowsCopied?.({
+              connectionId: tab.connectionId,
+              database: target.database,
+              schema: target.schema,
+              table: target.table,
+              inserted: target.inserted,
+            })
+          }
+        />
+      ) : null}
 
       </div>
   )

@@ -205,6 +205,16 @@ router.get('/connections/:id/databases', async (req, res) => {
   res.json({ databases, serverVersion })
 })
 
+/** MySQL 系新建数据库下拉用：服务端支持的字符集 + 排序规则 */
+router.get('/connections/:id/collations', async (req, res) => {
+  const conn = getConnection(req.params.id)
+  const driver = getDriver(conn.driver)
+  if (typeof driver.listCollations !== 'function') {
+    throw new HttpError(400, `当前数据库类型不支持读取排序规则：${driver.meta.label}`)
+  }
+  res.json(await driver.listCollations(conn, req.query.charset ? String(req.query.charset) : ''))
+})
+
 /** 新建数据库 */
 router.post('/connections/:id/databases', async (req, res) => {
   const conn = getConnection(req.params.id)
@@ -337,8 +347,18 @@ router.get('/connections/:id/users', async (req, res) => {
   if (typeof driver.listUsers !== 'function') {
     throw new HttpError(400, `当前数据库类型不支持用户管理：${driver.meta.label}`)
   }
-  const users = await driver.listUsers(conn)
-  res.json({ driver: conn.driver, users })
+  const result = await driver.listUsers(conn)
+  // 大多数驱动返回数组；Oracle 在没有 DBA 权限时会返回带 permissionLimited 的对象
+  if (Array.isArray(result)) {
+    res.json({ driver: conn.driver, users: result })
+  } else {
+    res.json({
+      driver: conn.driver,
+      users: result?.users || [],
+      permissionLimited: Boolean(result?.permissionLimited),
+      limitedReason: String(result?.limitedReason || ''),
+    })
+  }
 })
 
 /** 新建用户 */

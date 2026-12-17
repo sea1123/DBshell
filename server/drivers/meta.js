@@ -16,6 +16,8 @@ export const CAPABILITY = {
   ROUTINES: 'routines',
   DIAGNOSE: 'diagnose',
   BINLOG: 'binlog',
+  /** 自动回滚：按驱动实现（binlog / LogMiner / 闪回 / CDC / 备份恢复） */
+  ROLLBACK: 'rollback',
   EXPORT: 'export',
 }
 
@@ -29,6 +31,7 @@ export const NETWORK_CAPABILITIES = [
   CAPABILITY.USERS,
   CAPABILITY.ROUTINES,
   CAPABILITY.DIAGNOSE,
+  CAPABILITY.ROLLBACK,
   CAPABILITY.EXPORT,
 ]
 

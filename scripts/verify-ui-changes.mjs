@@ -446,12 +446,12 @@ async function main() {
       const options = select
         ? [...select.querySelectorAll('option')].map((option) => option.value).filter(Boolean)
         : []
-      const countText = document.querySelector('.rb-files .dim:last-child')?.textContent ?? ''
-      return { options, countText }
+      const text = document.querySelector('.rollback-box')?.textContent ?? ''
+      const declared = Number((text.match(/共\s*(\d+)\s*个/) || [])[1] || 0)
+      return { options, declared }
     })
     check(rbInfo.options.length > 6, `下拉列出全部 binlog 文件（${rbInfo.options.length} 个，不再是固定 6 个）`)
-    const declared = Number((rbInfo.countText.match(/\d+/) || [0])[0])
-    check(declared === rbInfo.options.length, `下拉文件数与「共 N 个」一致（${rbInfo.options.length} / ${declared}）`)
+    check(rbInfo.declared === rbInfo.options.length, `下拉文件数与「共 N 个」一致（${rbInfo.options.length} / ${rbInfo.declared}）`)
     await shot('verify-08-rollback-files')
 
     if (consoleErrors.length) {

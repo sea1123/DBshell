@@ -2,6 +2,7 @@ import mssql from 'mssql'
 import { QUERY_TIMEOUT_MS } from '../config.js'
 import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
+import { runStatementsInTransaction } from '../sql/transaction.js'
 import { badRequest, buildInsertColumns, buildWhere, PLACEHOLDERS, requireKey, sameValue } from '../sql/row-edit.js'
 import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
 import { BUILTIN_INSTALL, CAPABILITY, networkForm } from './meta.js'
@@ -20,7 +21,7 @@ export const meta = {
   defaultUser: 'sa',
   quote: '[',
   form: networkForm({ databasePlaceholder: '例如 master，可留空' }),
-  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.USERS, CAPABILITY.EXPORT],
+  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.ROLLBACK, CAPABILITY.USERS, CAPABILITY.EXPORT],
   install: BUILTIN_INSTALL,
 }
 
@@ -522,6 +523,14 @@ export async function runStatement(client, sql, { database, target } = {}) {
   } catch (err) {
     throw errorFromSqlServer(err)
   }
+}
+
+/**
+ * 在一个事务里顺序执行一组回滚语句；任何一条失败就整体回滚。
+ * 只应放 DML（SQL Server 的 DDL 可以进事务，但回滚 SQL 不该包含 DDL）。
+ */
+export async function runTransaction(conn, database, statements) {
+  return withClient(conn, database, (client) => runStatementsInTransaction(client, statements, { label: '回滚' }))
 }
 
 export async function streamRows(conn, database, sql, { onFields, onBatch, limit = 0 } = {}) {
@@ -1080,10 +1089,12 @@ export function parseShowplanRows(rows) {
 /** 慢 SQL：从 sys.dm_exec_query_stats 按平均执行时间排 */
 export async function slowQueries(conn, database) {
   const pool = await getPool(conn, database)
+  const wanted = String(database || '').trim()
   try {
     const request = pool.request()
     request.input('limit', mssql.Int, 200)
     request.input('minMs', mssql.Float, 0)
+    request.input('dbName', mssql.NVarChar, wanted)
     const result = await request.query(
       `SELECT TOP (@limit)
               qs.total_elapsed_time / NULLIF(qs.execution_count, 0) / 1000.0 AS avg_ms,
@@ -1096,6 +1107,7 @@ export async function slowQueries(conn, database) {
          FROM sys.dm_exec_query_stats qs
          CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
         WHERE qs.total_elapsed_time / NULLIF(qs.execution_count, 0) >= @minMs
+          AND (@dbName = '' OR DB_NAME(st.dbid) = @dbName)
         ORDER BY avg_ms DESC`,
     )
     const items = (result.recordset || []).map((row) => ({
@@ -1130,6 +1142,7 @@ export async function locks(conn, database) {
   let transactions = []
   let sessions = []
   let waits = []
+  const wanted = String(database || '').trim()
 
   try {
     const result = await pool.request().query(
@@ -1161,7 +1174,7 @@ export async function locks(conn, database) {
   try {
     const result = await pool.request().query(
       `SELECT s.session_id, s.login_name, s.host_name, s.status,
-              DB_NAME(r.database_id) AS database_name,
+              COALESCE(DB_NAME(r.database_id), DB_NAME(s.database_id)) AS database_name,
               COALESCE(r.command, s.status) AS command,
               COALESCE(r.total_elapsed_time, 0) / 1000 AS seconds,
               LEFT(REPLACE(REPLACE(CONVERT(nvarchar(max), st.text), CHAR(13), ' '), CHAR(10), ' '), 300) AS sql_text
@@ -1187,16 +1200,17 @@ export async function locks(conn, database) {
 
   try {
     const result = await pool.request().query(
-      `SELECT request_session_id, resource_type, resource_description, request_mode, request_status
-         FROM sys.dm_tran_locks
-        WHERE request_status = 'WAIT'
-        ORDER BY request_session_id`,
+      `SELECT l.request_session_id, l.resource_type, l.resource_description, l.request_mode, l.request_status,
+              DB_NAME(l.resource_database_id) AS database_name
+         FROM sys.dm_tran_locks l
+        WHERE l.request_status = 'WAIT'
+        ORDER BY l.request_session_id`,
     )
     waits = (result.recordset || []).map((row) => ({
       waitingTrx: String(row.request_session_id ?? ''),
       blockingTrx: '',
       threadId: Number(row.request_session_id) || 0,
-      database: '',
+      database: row.database_name ? String(row.database_name) : '',
       table: `${row.resource_type || ''} ${row.resource_description || ''}`.trim(),
       index: '',
       lockType: String(row.resource_type || ''),
@@ -1204,6 +1218,13 @@ export async function locks(conn, database) {
     }))
   } catch (err) {
     notes.push(`读不到锁等待（${err.message}）`)
+  }
+
+  if (wanted) {
+    const sessionDatabase = new Map(sessions.map((session) => [session.id, session.database]))
+    transactions = transactions.filter((trx) => (sessionDatabase.get(trx.sessionId) || '') === wanted)
+    sessions = sessions.filter((session) => session.database === wanted)
+    waits = waits.filter((wait) => wait.database === wanted)
   }
 
   return {
@@ -1237,29 +1258,54 @@ const USER_NAME = /^[A-Za-z0-9_$#\u4e00-\u9fa5]{1,128}$/
 /** 列出登录（SQL Server 的「用户」在这里指服务器级登录） */
 export async function listUsers(conn) {
   const pool = await getPool(conn, conn.database || 'master')
-  const result = await pool.request().query(
-    `SELECT sp.name, sp.type_desc, sp.is_disabled,
-            CAST(sl.password_hash AS varchar(1)) AS has_password,
-            sl.is_policy_checked, sl.is_expiration_checked,
-            CAST(IS_SRVROLEMEMBER('sysadmin', sp.name) AS int) AS is_sysadmin
-       FROM sys.server_principals sp
-       LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id
-      WHERE sp.type IN ('S', 'U', 'G') AND sp.name NOT LIKE '##%'
-        AND sp.principal_id > 4
-      ORDER BY sp.name`,
-  )
-  return (result.recordset || []).map((row) => ({
-    name: String(row.name),
-    host: '',
-    plugin: row.type_desc ? String(row.type_desc) : '',
-    locked: Boolean(row.is_disabled),
-    expired: Boolean(row.is_expiration_checked),
-    hasPassword: row.has_password != null,
-    superUser: Number(row.is_sysadmin) === 1,
-    sslType: '',
-    limits: {},
-    globalPrivs: {},
-  }))
+  let rows = []
+  let limited = false
+  try {
+    const result = await pool.request().query(
+      `SELECT sp.name, sp.type_desc, sp.is_disabled,
+              CAST(sl.password_hash AS varchar(1)) AS has_password,
+              sl.is_policy_checked, sl.is_expiration_checked,
+              CAST(IS_SRVROLEMEMBER('sysadmin', sp.name) AS int) AS is_sysadmin
+         FROM sys.server_principals sp
+         LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id
+        WHERE sp.type IN ('S', 'U', 'G') AND sp.name NOT LIKE '##%'
+          AND sp.principal_id > 4
+        ORDER BY sp.name`,
+    )
+    rows = result.recordset || []
+  } catch {
+    // sys.sql_logins 需要 VIEW ANY DEFINITION；读不到就退回只列登录名
+    limited = true
+    const result = await pool.request().query(
+      `SELECT sp.name, sp.type_desc, sp.is_disabled,
+              CAST(NULL AS varchar(1)) AS has_password,
+              NULL AS is_policy_checked, NULL AS is_expiration_checked,
+              CAST(IS_SRVROLEMEMBER('sysadmin', sp.name) AS int) AS is_sysadmin
+         FROM sys.server_principals sp
+        WHERE sp.type IN ('S', 'U', 'G') AND sp.name NOT LIKE '##%'
+          AND sp.principal_id > 4
+        ORDER BY sp.name`,
+    )
+    rows = result.recordset || []
+  }
+  return {
+    users: rows.map((row) => ({
+      name: String(row.name),
+      host: '',
+      plugin: row.type_desc ? String(row.type_desc) : '',
+      locked: Boolean(row.is_disabled),
+      expired: Boolean(row.is_expiration_checked),
+      hasPassword: row.has_password != null,
+      superUser: Number(row.is_sysadmin) === 1,
+      sslType: '',
+      limits: {},
+      globalPrivs: {},
+    })),
+    permissionLimited: limited,
+    limitedReason: limited
+      ? '当前账号没有查看登录名的完整权限（需要 VIEW ANY DEFINITION），已退回只读列表；账号状态与权限编辑不可用。'
+      : '',
+  }
 }
 
 /** 读取登录的服务器角色与权限摘要 */
@@ -1269,6 +1315,7 @@ export async function getUserGrants(conn, { name }) {
   request.input('name', mssql.NVarChar, String(name))
 
   let roles = []
+  let limited = false
   try {
     const result = await request.query(
       `SELECT r.name AS role_name
@@ -1281,6 +1328,7 @@ export async function getUserGrants(conn, { name }) {
     roles = (result.recordset || []).map((row) => String(row.role_name))
   } catch {
     roles = []
+    limited = true
   }
 
   let serverPrivileges = []
@@ -1296,6 +1344,7 @@ export async function getUserGrants(conn, { name }) {
     serverPrivileges = (result.recordset || []).map((row) => `${row.permission_name} (${row.state_desc})`)
   } catch {
     serverPrivileges = []
+    limited = true
   }
 
   const AVAILABLE = [
@@ -1307,7 +1356,11 @@ export async function getUserGrants(conn, { name }) {
     host: '',
     serverPrivileges: [...roles, ...serverPrivileges],
     schemaPrivileges: [],
-    available: { server: AVAILABLE, schema: [] },
+    available: { server: limited ? [] : AVAILABLE, schema: [] },
+    permissionLimited: limited,
+    limitedReason: limited
+      ? '当前账号没有读取服务器角色 / 权限的完整权限，无法查看或修改该登录的权限。'
+      : '',
     grants: roles.map((role) => `-- 服务器角色：${role}`),
   }
 }
@@ -1382,4 +1435,415 @@ export async function dropUser(conn, { name, confirmName }) {
   } catch (err) {
     throw errorFromSqlServer(err)
   }
+}
+
+/* ---------------- 自动回滚：CDC ---------------- */
+
+/** 把 JS 值转成 SQL Server 字面量（只用于生成回滚脚本，不接用户输入） */
+function cdcLiteral(value) {
+  if (value === null || value === undefined) return 'NULL'
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'NULL'
+  if (typeof value === 'boolean') return value ? '1' : '0'
+  if (value instanceof Date) {
+    const iso = value.toISOString().replace('T', ' ').replace('Z', '')
+    return `CONVERT(datetime2, '${iso}')`
+  }
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return `0x${Buffer.from(value).toString('hex')}`
+  }
+  if (typeof value === 'object') {
+    return `N'${JSON.stringify(value).replace(/'/g, "''")}'`
+  }
+  return `N'${String(value).replace(/'/g, "''")}'`
+}
+
+/** 统一的 CDC 行取值（列名可能有大写差异） */
+function cdcValue(row, name) {
+  if (!row) return undefined
+  if (row[name] !== undefined) return row[name]
+  const key = Object.keys(row).find((item) => item.toUpperCase() === name.toUpperCase())
+  return key === undefined ? undefined : row[key]
+}
+
+/** 主键条件；没有主键时退化成「所有业务列都相等」 */
+function cdcWhere(columns, primaryKeys, row) {
+  const keys = primaryKeys.length ? primaryKeys : columns
+  const parts = []
+  for (const column of keys) {
+    const value = cdcValue(row, column)
+    if (value === null || value === undefined) {
+      parts.push(`${quoteId(column)} IS NULL`)
+    } else {
+      parts.push(`${quoteId(column)} = ${cdcLiteral(value)}`)
+    }
+  }
+  return parts.join(' AND ')
+}
+
+/**
+ * 把 CDC 变更表行整理成逆向语句。
+ *
+ * CDC 的 __$operation：1=删除、2=插入、3=更新前像、4=更新后像。
+ * 逆向：
+ *   插入 → DELETE（用插入后的主键定位）
+ *   删除 → INSERT（把删除前的整行插回）
+ *   更新 → UPDATE（用更新后的行定位，写回更新前的值）
+ *
+ * 行按 LSN/seqval 升序传入，输出按时间倒序（后发生的先撤销）。
+ */
+export function planCdcStatements(rows, {
+  schema,
+  table,
+  columns,
+  primaryKeys = [],
+  identityColumns = [],
+  computedColumns = [],
+} = {}) {
+  const warnings = []
+  const captured = (columns || []).filter(Boolean)
+  const identity = new Set(identityColumns.map(String))
+  const computed = new Set(computedColumns.map(String))
+  const insertable = captured.filter((column) => !computed.has(column) && !identity.has(column))
+  const settable = captured.filter((column) => !computed.has(column) && !identity.has(column))
+  const target = `${quoteId(schema || 'dbo')}.${quoteId(table)}`
+  for (const column of identity) {
+    if (!captured.includes(column)) continue
+    warnings.push(`表 ${table} 的自增列 ${column} 在「找回删除」时会由 SQL Server 重新生成，不恢复原值。`)
+  }
+
+  const events = []
+  const updateBefore = new Map()
+  const pendingBefore = []
+  let skippedUpdates = 0
+
+  for (const row of rows || []) {
+    const operation = Number(cdcValue(row, '__$operation'))
+    if (operation === 1) {
+      const cols = insertable.filter((column) => cdcValue(row, column) !== undefined)
+      if (!cols.length) continue
+      events.push({
+        op: 'insert',
+        sql:
+          `INSERT INTO ${target} (${cols.map(quoteId).join(', ')}) VALUES ` +
+          `(${cols.map((column) => cdcLiteral(cdcValue(row, column))).join(', ')})`,
+        table,
+        database: schema,
+      })
+    } else if (operation === 2) {
+      const where = cdcWhere(captured, primaryKeys, row)
+      if (!where) continue
+      events.push({
+        op: 'delete',
+        sql: `DELETE FROM ${target} WHERE ${where}`,
+        table,
+        database: schema,
+      })
+    } else if (operation === 3) {
+      const seqval = cdcValue(row, '__$seqval')
+      const key = Buffer.isBuffer(seqval) ? seqval.toString('hex') : String(seqval ?? '')
+      if (key) updateBefore.set(key, row)
+      pendingBefore.push({ key, row })
+    } else if (operation === 4) {
+      const seqval = cdcValue(row, '__$seqval')
+      const key = Buffer.isBuffer(seqval) ? seqval.toString('hex') : String(seqval ?? '')
+      let before = key ? updateBefore.get(key) : null
+      if (!before && pendingBefore.length) {
+        // 没有 seqval（或版本差异）时按相邻的 3/4 配对
+        before = pendingBefore.shift()?.row || null
+      } else if (before) {
+        const index = pendingBefore.findIndex((item) => item.row === before)
+        if (index >= 0) pendingBefore.splice(index, 1)
+        updateBefore.delete(key)
+      }
+      if (!before) {
+        skippedUpdates += 1
+        continue
+      }
+      const sets = settable
+        .filter((column) => cdcValue(before, column) !== undefined)
+        .map((column) => `${quoteId(column)} = ${cdcLiteral(cdcValue(before, column))}`)
+      const where = cdcWhere(captured, primaryKeys, row)
+      if (!sets.length || !where) {
+        skippedUpdates += 1
+        continue
+      }
+      events.push({
+        op: 'update',
+        sql: `UPDATE ${target} SET ${sets.join(', ')} WHERE ${where}`,
+        table,
+        database: schema,
+      })
+    }
+  }
+
+  if (skippedUpdates) warnings.push(`${skippedUpdates} 条更新缺少前像/主键，未能生成回滚语句。`)
+  if (!primaryKeys.length) warnings.push(`表 ${table} 没有主键，回滚语句用「所有列都相等」定位，可能匹配多行。`)
+  return { statements: events.reverse(), warnings: [...new Set(warnings)] }
+}
+
+/** CDC 是否可用于当前库 */
+export async function collectCdcInfo(client, database) {
+  {
+    const request = client.request()
+    let server = {}
+    try {
+      const result = await request.query(
+        `SELECT CAST(SERVERPROPERTY('Edition') AS nvarchar(128)) AS edition,
+                CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)) AS version,
+                IS_SRVROLEMEMBER('sysadmin') AS is_sa,
+                IS_ROLEMEMBER('db_owner') AS is_dbo`,
+      )
+      server = result.recordset?.[0] || result.recordsets?.[0]?.[0] || {}
+    } catch (err) {
+      return {
+        available: false,
+        source: 'cdc',
+        label: 'SQL Server CDC',
+        reason: `读取服务器信息失败：${err?.message || err}`,
+      }
+    }
+
+    const edition = String(server.edition || '')
+    const isExpress = /express/i.test(edition)
+    let cdcEnabled = false
+    try {
+      const result = await client
+        .request()
+        .query('SELECT is_cdc_enabled FROM sys.databases WHERE database_id = DB_ID()')
+      const row = result.recordset?.[0] || result.recordsets?.[0]?.[0] || {}
+      cdcEnabled = Boolean(row.is_cdc_enabled)
+    } catch {
+      cdcEnabled = false
+    }
+
+    if (!cdcEnabled) {
+      return {
+        available: false,
+        source: 'cdc',
+        label: 'SQL Server CDC',
+        reason: isExpress
+          ? 'SQL Server Express 不支持 CDC（变更数据捕获）'
+          : `当前数据库 ${database || ''} 没有开启 CDC`,
+        hint: isExpress
+          ? 'Express 版没有内置的行级回滚来源；可改用 Standard / Enterprise 的 CDC，或使用数据库快照 / 备份恢复。'
+          : '先用 sysadmin 执行 EXEC sys.sp_cdc_enable_db，再对要回滚的表执行 sp_cdc_enable_table。',
+        setupSql: isExpress
+          ? '-- SQL Server Express 不支持 CDC\n-- 可选方案：数据库快照（只读、整库）或还原备份'
+          : [
+              '-- 需要 sysadmin / db_owner',
+              'EXEC sys.sp_cdc_enable_db;',
+              "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'表名', @role_name = NULL;",
+            ].join('\n'),
+        config: { edition, version: String(server.version || ''), cdcEnabled: '0' },
+      }
+    }
+
+    let tables = []
+    try {
+      const result = await client.request().query(
+        `SELECT s.name AS schema_name, t.name AS table_name, ct.capture_instance
+           FROM cdc.change_tables ct
+           JOIN sys.tables t ON t.object_id = ct.source_object_id
+           JOIN sys.schemas s ON s.schema_id = t.schema_id
+          ORDER BY s.name, t.name`,
+      )
+      tables = (result.recordset || result.recordsets?.[0] || []).map((row) => ({
+        schema: String(row.schema_name || ''),
+        table: String(row.table_name || ''),
+        captureInstance: String(row.capture_instance || ''),
+      }))
+    } catch (err) {
+      return {
+        available: false,
+        source: 'cdc',
+        label: 'SQL Server CDC',
+        reason: `读取 CDC 捕获实例失败：${err?.message || err}`,
+        hint: '确认当前账号有 db_owner 或 CDC 访问角色。',
+      }
+    }
+
+    if (!tables.length) {
+      return {
+        available: false,
+        source: 'cdc',
+        label: 'SQL Server CDC',
+        reason: 'CDC 已开启，但还没有为任何表启用捕获',
+        hint: '对需要回滚的表执行 sp_cdc_enable_table；CDC 默认保留 3 天变更。',
+        setupSql: "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'表名', @role_name = NULL;",
+        config: { edition, version: String(server.version || ''), cdcEnabled: '1' },
+      }
+    }
+
+    return {
+      available: true,
+      source: 'cdc',
+      label: 'SQL Server CDC',
+      tables,
+      config: {
+        edition,
+        version: String(server.version || ''),
+        cdcEnabled: '1',
+        isSysadmin: server.is_sa ? '1' : '0',
+        isDbOwner: server.is_dbo ? '1' : '0',
+      },
+      warnings: server.is_dbo || server.is_sa ? [] : ['当前账号不是 db_owner/sysadmin，可能读不到 CDC 变更表。'],
+      defaults: { minutes: 10 },
+      notes: [
+        'CDC 变更表保留的是变更前后的整行镜像（更新会存前像 + 后像两行）。',
+        '回滚按 CDC 保留期限制（默认 3 天）；超出保留期的时间窗会查不到。',
+        '自增列在「找回删除」时由 SQL Server 重新生成，不恢复原值。',
+      ],
+    }
+  }
+}
+
+export async function rollbackInfo(conn, database) {
+  return withClient(conn, database, (client) => collectCdcInfo(client, database))
+}
+
+/** 读取一张表的 CDC 元数据：捕获列、主键、自增/计算列 */
+async function readCdcTableMeta(client, schema, table) {
+  const objectName = `${quoteId(schema || 'dbo')}.${quoteId(table)}`
+  const columnsResult = await client.request().query(
+    `SELECT cc.column_ordinal, c.name AS column_name, c.is_identity, c.is_computed
+       FROM cdc.captured_columns cc
+       JOIN sys.columns c ON c.object_id = cc.object_id AND c.column_id = cc.column_id
+      WHERE cc.object_id = OBJECT_ID(N'${objectName.replace(/'/g, "''")}')
+      ORDER BY cc.column_ordinal`,
+  )
+  const columns = columnsResult.recordset || columnsResult.recordsets?.[0] || []
+  const pkResult = await client.request().query(
+    `SELECT c.name AS column_name
+       FROM sys.indexes i
+       JOIN sys.index_columns ic
+         ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+       JOIN sys.columns c
+         ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+      WHERE i.object_id = OBJECT_ID(N'${objectName.replace(/'/g, "''")}')
+        AND i.is_primary_key = 1 AND ic.is_included_column = 0
+      ORDER BY ic.key_ordinal`,
+  )
+  const pkRows = pkResult.recordset || pkResult.recordsets?.[0] || []
+  return {
+    columns: columns.map((row) => String(row.column_name)),
+    identityColumns: columns.filter((row) => row.is_identity).map((row) => String(row.column_name)),
+    computedColumns: columns.filter((row) => row.is_computed).map((row) => String(row.column_name)),
+    primaryKeys: pkRows.map((row) => String(row.column_name)),
+  }
+}
+
+/** 自动回滚预览（CDC） */
+export async function rollbackPreview(conn, database, { startTime, stopTime, tables = [] } = {}) {
+  const start = startTime ? new Date(startTime) : new Date(Date.now() - 10 * 60 * 1000)
+  const stop = stopTime ? new Date(stopTime) : new Date()
+  if (Number.isNaN(start.getTime()) || Number.isNaN(stop.getTime())) {
+    throw badRequest('回滚时间窗不合法')
+  }
+  if (start >= stop) throw badRequest('开始时间必须早于结束时间')
+
+  return withClient(conn, database, async (client) => {
+    const info = await rollbackInfo(conn, database)
+    if (!info.available) return info
+
+    const wanted = new Set(
+      (tables || [])
+        .map((item) => String(item).trim().toLowerCase())
+        .filter(Boolean),
+    )
+    let instances = info.tables || []
+    if (wanted.size) {
+      instances = instances.filter((item) => {
+        const full = `${item.schema}.${item.table}`.toLowerCase()
+        return wanted.has(item.table.toLowerCase()) || wanted.has(full)
+      })
+    }
+    if (!instances.length) {
+      return {
+        ...info,
+        available: true,
+        statements: [],
+        summary: { events: 0, statements: 0 },
+        message: '没有匹配的 CDC 捕获实例；请先用 sp_cdc_enable_table 开启表的捕获。',
+      }
+    }
+
+    let lsn
+    try {
+      const result = await client
+        .request()
+        .input('from_time', mssql.DateTime2, start)
+        .input('to_time', mssql.DateTime2, stop)
+        .query(
+          `SELECT sys.fn_cdc_map_time_to_lsn('smallest greater than or equal', @from_time) AS from_lsn,
+                  sys.fn_cdc_map_time_to_lsn('largest less than or equal', @to_time) AS to_lsn`,
+        )
+      lsn = result.recordset?.[0] || result.recordsets?.[0]?.[0] || {}
+    } catch (err) {
+      return {
+        ...info,
+        available: false,
+        reason: `映射 CDC 时间窗失败：${err?.message || err}`,
+        hint: '确认 CDC 已开启，并且当前账号有 db_owner 或 sysadmin 权限。',
+      }
+    }
+    if (!lsn.from_lsn || !lsn.to_lsn) {
+      return {
+        ...info,
+        available: false,
+        reason: '时间窗超出 CDC 保留期，或 CDC 捕获尚未开始',
+        hint: '缩小时间窗；CDC 默认只保留 3 天，可在 cdc.change_tables 里查看 retention。',
+      }
+    }
+
+    const warnings = [...(info.warnings || [])]
+    const statements = []
+    let totalEvents = 0
+    for (const instance of instances) {
+      if (!/^[A-Za-z0-9_]+$/.test(instance.captureInstance)) {
+        warnings.push(`捕获实例名 ${instance.captureInstance} 不合法，已跳过。`)
+        continue
+      }
+      const meta = await readCdcTableMeta(client, instance.schema, instance.table)
+      let rows = []
+      try {
+        const request = client.request()
+        request.input('from_lsn', mssql.VarBinary(10), lsn.from_lsn)
+        request.input('to_lsn', mssql.VarBinary(10), lsn.to_lsn)
+        const result = await request.query(
+          `SELECT * FROM [cdc].${quoteId(`${instance.captureInstance}_CT`)}
+            WHERE [__$start_lsn] >= @from_lsn AND [__$start_lsn] <= @to_lsn
+            ORDER BY [__$start_lsn], [__$seqval], [__$operation]`,
+        )
+        rows = result.recordset || result.recordsets?.[0] || []
+      } catch (err) {
+        warnings.push(`读取 ${instance.schema}.${instance.table} 的 CDC 变更失败：${err?.message || err}`)
+        continue
+      }
+      if (rows.length > 5000) {
+        warnings.push(`${instance.schema}.${instance.table} 的变更超过 5000 条，只生成前 5000 条。`)
+        rows = rows.slice(0, 5000)
+      }
+      totalEvents += rows.length
+      const planned = planCdcStatements(rows, {
+        schema: instance.schema,
+        table: instance.table,
+        columns: meta.columns,
+        primaryKeys: meta.primaryKeys,
+        identityColumns: meta.identityColumns,
+        computedColumns: meta.computedColumns,
+      })
+      statements.push(...planned.statements)
+      warnings.push(...planned.warnings)
+    }
+
+    return {
+      ...info,
+      available: true,
+      statements,
+      summary: { events: totalEvents, statements: statements.length },
+      range: { start: start.toISOString(), stop: stop.toISOString() },
+      warnings: [...new Set(warnings)],
+      message: statements.length ? undefined : '该时间范围内没有可回滚的行变更',
+    }
+  })
 }

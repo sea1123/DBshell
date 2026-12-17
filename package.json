@@ -1,7 +1,7 @@
 {
   "name": "dbshell",
   "productName": "DBShell",
-  "version": "0.5.0",
+  "version": "0.5.5",
   "private": true,
   "type": "module",
   "description": "轻量级多数据库客户端（MySQL / PostgreSQL）",
@@ -97,7 +97,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "DBShell"
+      "shortcutName": "DBShell",
+      "include": "build/nsis-dbdata.nsh"
     }
   },
   "dependencies": {
@@ -109,7 +110,8 @@
     "pg": "^8.23.1",
     "sql.js": "^1.17.0",
     "ssh2": "^1.17.0",
-    "tar": "^6.2.1"
+    "tar": "^6.2.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",

@@ -41,6 +41,11 @@ router.get('/data-dir', (req, res) => {
       audit: path.join(DATA_DIR, 'audit-log.json'),
       history: path.join(DATA_DIR, 'sql-history.json'),
       connections: path.join(DATA_DIR, 'connections.json'),
+      // 设置 → 数据存储 里展示的关键文件
+      secret: path.join(DATA_DIR, 'key.bin'),
+      update: path.join(DATA_DIR, 'update.json'),
+      drivers: path.join(DATA_DIR, 'drivers'),
+      annotations: path.join(DATA_DIR, 'view-annotations.json'),
     },
   })
 })

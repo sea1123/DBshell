@@ -582,7 +582,7 @@ function flushLast(batch, onBatch) {
 }
 
 /** 批量插入：一个事务、多值 INSERT */
-export async function bulkInsert(conn, database, { schema, table, columns, rows, batchSize = 500 }) {
+export async function bulkInsert(conn, database, { schema, table, columns, rows, batchSize = 500, onProgress }) {
   const pool = await getPool(conn, database)
   const client = await pool.getConnection()
   const target = `${quoteId(schema || database)}.${quoteId(table)}`
@@ -601,6 +601,7 @@ export async function bulkInsert(conn, database, { schema, table, columns, rows,
       }
       const [result] = await client.query(sql, params)
       inserted += result.affectedRows ?? chunk.length
+      onProgress?.({ inserted, total: rows.length })
     }
     await client.query('COMMIT')
     return { inserted }
@@ -877,13 +878,21 @@ export async function slowQueries(conn, database, { limit = 200, minSeconds = 0 
 
   let rows = []
   try {
+    const wanted = String(database || '').trim()
+    const params = [Number(minSeconds) || 0]
+    let where = 'WHERE query_time >= ?'
+    if (wanted) {
+      where += ' AND db = ?'
+      params.push(wanted)
+    }
+    params.push(Math.min(Math.max(limit, 1), 1000))
     const [result] = await pool.query(
       `SELECT start_time, query_time, lock_time, rows_sent, rows_examined, db, sql_text
          FROM mysql.slow_log
-        WHERE query_time >= ?
+        ${where}
         ORDER BY query_time DESC
         LIMIT ?`,
-      [Number(minSeconds) || 0, Math.min(Math.max(limit, 1), 1000)],
+      params,
     )
     rows = result.map((row) => ({
       startTime: row[0] ? String(row[0]) : null,
@@ -930,7 +939,7 @@ export async function locks(conn, database) {
   } catch (err) {
     notes.push(`读不到 INNODB_TRX（${err.message}），长事务一块为空`)
   }
-  const transactions = trxRows.map((row) => ({
+  let transactions = trxRows.map((row) => ({
     trxId: String(row[0] ?? ''),
     state: String(row[1] ?? ''),
     started: row[2] ? String(row[2]) : null,
@@ -948,9 +957,8 @@ export async function locks(conn, database) {
     const [result] = await pool.query(
       `SELECT id, user, host, db, command, time, state, LEFT(info, 500) AS info
          FROM information_schema.PROCESSLIST
-        WHERE command <> 'Sleep'
         ORDER BY time DESC
-        LIMIT 200`,
+        LIMIT 500`,
     )
     procRows = result
   } catch {
@@ -961,7 +969,7 @@ export async function locks(conn, database) {
       notes.push(`读不到会话列表（${err.message}），可能需要 PROCESS 权限`)
     }
   }
-  const sessions = procRows.map((row) => ({
+  const allSessions = procRows.map((row) => ({
     id: Number(row[0]) || 0,
     user: String(row[1] ?? ''),
     host: String(row[2] ?? ''),
@@ -971,6 +979,7 @@ export async function locks(conn, database) {
     state: String(row[6] ?? ''),
     sql: row[7] ? String(row[7]) : '',
   }))
+  let sessions = allSessions.filter((session) => session.command !== 'Sleep')
 
   // 锁等待（MySQL 8: data_lock_waits；5.7 没有，退回 INNODB_LOCK_WAITS）
   let waits = []
@@ -1024,6 +1033,15 @@ export async function locks(conn, database) {
     for (const row of varRows) toggles[String(row[0])] = String(row[1])
   } catch {
     /* 读不到就留空，不影响其它内容 */
+  }
+
+  // 按数据库筛选：会话/锁等待直接看 db/object_schema，长事务按线程号映射到会话的库
+  const wanted = String(database || '').trim()
+  if (wanted) {
+    const sessionDatabase = new Map(allSessions.map((session) => [session.id, session.database]))
+    transactions = transactions.filter((trx) => sessionDatabase.get(trx.sessionId) === wanted)
+    sessions = sessions.filter((session) => session.database === wanted)
+    waits = waits.filter((wait) => wait.database === wanted)
   }
 
   return {
@@ -1389,6 +1407,106 @@ export async function binlogRollback(conn, database, { file, startTime, stopTime
   }
 }
 
+/** TiDB 的版本串里带 TiDB 字样（别名连接也可能被当成 MySQL 协议连进来） */
+export function isTiDBVersion(version, comment = '') {
+  return /tidb/i.test(`${version || ''} ${comment || ''}`)
+}
+
+/**
+ * 自动回滚信息。
+ *
+ * MySQL / MariaDB 用 binlog + mysqlbinlog；TiDB 没有本地 binlog 文件
+ * （变更捕获是独立的 TiCDC / TiDB Binlog 组件），这里明确给出说明，
+ * 不再让用户对着一句「没有开启 binlog」猜。
+ */
+export async function rollbackInfo(conn, database) {
+  /** TiDB 走单独说明：它没有本地 binlog 文件，不必再连库查 binlog 变量 */
+  const tidbInfo = (version, comment) => ({
+    available: false,
+    source: 'none',
+    label: 'TiDB',
+    reason: 'TiDB 没有本地 binlog 文件，无法用 mysqlbinlog 做回滚',
+    hint:
+      'TiDB 的变更捕获由独立的 TiCDC（或旧版 TiDB Binlog / Pump）完成，' +
+      '需要先部署 TiCDC 并创建 changefeed，把变更投递到 Kafka / MySQL 等下游后再恢复；' +
+      '直接在 TiDB 连接里做「回到某个时间点」暂不支持。',
+    config: { version, comment },
+  })
+  if (conn.driver === 'tidb') return tidbInfo('', '')
+
+  const pool = await getPool(conn, null)
+  let version = ''
+  let comment = ''
+  try {
+    const [rows] = await pool.query('SELECT VERSION() AS version, @@version_comment AS comment')
+    // pool 开了 rowsAsArray，按下标取
+    version = String(rows?.[0]?.[0] || '')
+    comment = String(rows?.[0]?.[1] || '')
+  } catch {
+    /* 版本读不到不影响 binlog 检测 */
+  }
+  const isTiDB = isTiDBVersion(version, comment)
+  if (isTiDB) return tidbInfo(version, comment)
+
+  const info = await binlogInfo(conn, database)
+  const binary = findMysqlbinlog()
+  const label = /mariadb/i.test(`${version} ${comment}`) ? 'MariaDB binlog' : 'MySQL binlog'
+  if (!info.available) {
+    return {
+      available: false,
+      source: 'binlog',
+      label,
+      reason: info.reason,
+      hint: info.hint,
+      configFile: info.configFile,
+      config: info.config,
+      version,
+    }
+  }
+  if (!binary) {
+    return {
+      available: false,
+      source: 'binlog',
+      label,
+      reason: '没有找到 mysqlbinlog / mariadb-binlog',
+      hint:
+        '自动回滚需要数据库自带的 binlog 解码工具。请把 MySQL / MariaDB 的 bin 目录加入 PATH，' +
+        '或设置环境变量 DBSHELL_MYSQLBINLOG 指向可执行文件。',
+      files: info.files,
+      config: info.config,
+      version,
+    }
+  }
+
+  return {
+    available: true,
+    source: 'binlog',
+    label,
+    files: info.files || [],
+    config: { ...(info.config || {}), version },
+    binary,
+    defaults: { minutes: 10 },
+    notes: [
+      '只回滚 ROW 格式 binlog 里的行变更；STATEMENT 格式没有行镜像，无法生成逆向 SQL。',
+      '数据库和本工具必须在同一台机器上（需要读取 datadir 下的 binlog 文件）。',
+      'binlog 超过保留期或文件被清理后，对应时间窗就无法回滚。',
+    ],
+  }
+}
+
+/** 通用回滚预览：没选文件时自动用最新的一个 binlog */
+export async function rollbackPreview(conn, database, options = {}) {
+  const { file, startTime, stopTime, tables = [] } = options
+  const info = await rollbackInfo(conn, database)
+  if (!info.available) return info
+  const chosen = file || info.files?.[info.files.length - 1]?.name
+  if (!chosen) {
+    return { available: false, source: 'binlog', reason: '没有可用的 binlog 文件' }
+  }
+  const result = await binlogRollback(conn, database, { file: chosen, startTime, stopTime, tables })
+  return { ...result, source: 'binlog', label: info.label, file: chosen }
+}
+
 /**
  * 在一个事务里顺序执行多条语句；任何一条失败就整体回滚。
  * 注意：MySQL 的 DDL 会隐式提交，所以这里只该放 DML。
@@ -1726,6 +1844,32 @@ export async function createDatabase(conn, { name, charset, collation, ifNotExis
   await pool.query(sql)
   clearCaches()
   return { sql }
+}
+
+/** 字符集与排序规则列表：新建数据库时给下拉框用（MySQL / MariaDB / TiDB） */
+export async function listCollations(conn) {
+  const pool = await getPool(conn, '')
+  const [charsetRows] = await pool.query(
+    `SELECT character_set_name, default_collate_name
+       FROM information_schema.character_sets
+      ORDER BY character_set_name`,
+  )
+  const [collationRows] = await pool.query(
+    `SELECT collation_name, character_set_name, is_default
+       FROM information_schema.collations
+      ORDER BY character_set_name, collation_name`,
+  )
+  return {
+    charsets: charsetRows.map(([name, defaultCollation]) => ({
+      name: String(name),
+      defaultCollation: defaultCollation ? String(defaultCollation) : undefined,
+    })),
+    collations: collationRows.map(([name, charset, isDefault]) => ({
+      name: String(name),
+      charset: String(charset),
+      default: String(isDefault || '').toLowerCase() === 'yes',
+    })),
+  }
 }
 
 /** 删除数据库。必须显式传 confirm 的名字，避免误删 */

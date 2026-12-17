@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import initSqlJs from 'sql.js'
 import { HttpError } from '../errors.js'
 import { toJsonValue } from '../sql/value.js'
+import { runStatementsInTransaction } from '../sql/transaction.js'
 import { badRequest, buildInsertColumns, buildWhere, PLACEHOLDERS, requireKey, sameValue } from '../sql/row-edit.js'
 import { alterTableSql, copyTableSql, createTableSql } from '../ddl.js'
 import { BUILTIN_INSTALL, CAPABILITY, fileForm } from './meta.js'
@@ -25,7 +26,7 @@ export const meta = {
   defaultUser: '',
   quote: '"',
   form: fileForm({ label: '数据库文件', placeholder: '选择或填写 .db / .sqlite 文件路径' }),
-  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.EXPORT],
+  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.ROLLBACK, CAPABILITY.EXPORT],
   install: BUILTIN_INSTALL,
 }
 
@@ -497,6 +498,14 @@ export async function runStatement(client, sql, { rowLimit = 0, target, database
   }
 }
 
+/**
+ * 在一个事务里顺序执行一组回滚语句；任何一条失败就整体回滚。
+ * COMMIT 时 withClient 会自动把内存库写回文件。
+ */
+export async function runTransaction(conn, database, statements) {
+  return withClient(conn, database, (client) => runStatementsInTransaction(client, statements, { label: '回滚' }))
+}
+
 export async function streamRows(conn, database, sql, { onFields, onBatch, limit = 0 } = {}) {
   const statement = await withClient(conn, database, (client) => runStatement(client, sql))
   if (statement.kind !== 'rows') {
@@ -842,4 +851,127 @@ export async function applyIndexChanges(conn, database, schema, table, changes, 
     for (const sql of statements) await client.query(sql)
   })
   return { statements, executed: true }
+}
+
+/* ---------------- 自动回滚：.bak 整库恢复 ---------------- */
+
+/** 当前文件与 .bak 的 stat（拿不到返回 null） */
+function statOrNull(file) {
+  try {
+    const stat = fs.statSync(file)
+    return { path: file, size: stat.size, mtimeMs: stat.mtimeMs }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * SQLite 没有服务端事务日志，也没有可回放的 WAL 行镜像。
+ * 能做的是：利用本驱动「首次写入前自动备份」的 <file>.bak 整库恢复。
+ * 这是整库回退，不是按时间窗/按表的行级回滚，所以文案要说清楚。
+ */
+export async function rollbackInfo(conn) {
+  const file = fileOf(conn)
+  const backupPath = `${file}.bak`
+  const current = statOrNull(file)
+  const backup = statOrNull(backupPath)
+  if (!backup) {
+    return {
+      available: false,
+      source: 'backup',
+      label: 'SQLite .bak 备份',
+      reason: '还没有可用的 .bak 备份',
+      hint:
+        'DBShell 会在本应用首次写入该文件之前自动生成 <文件>.bak；' +
+        '也可以手动复制一份 .db 到同目录并命名为 <文件>.bak。',
+      backupPath,
+      config: { file, backupPath },
+      notes: ['SQLite 没有行级日志，当前只能做整库恢复。'],
+    }
+  }
+  return {
+    available: true,
+    source: 'backup',
+    label: 'SQLite .bak 备份',
+    canRestoreBackup: true,
+    backup: { path: backupPath, size: backup.size, mtimeMs: backup.mtimeMs },
+    current: current || null,
+    config: { file, backupPath },
+    notes: [
+      'SQLite 没有服务端变更日志：这里的回滚是「整库恢复到 .bak 备份点」，不是按时间窗的行级回滚。',
+      '恢复前会把当前文件再备份成 <文件>.before-restore-<时间戳>，可以反悔。',
+      '如果 .bak 不是本应用生成的（例如手工复制），确认它确实是想要的版本再恢复。',
+    ],
+  }
+}
+
+/** SQLite 不能生成行级回滚语句，这里只返回说明，前端据此显示「整库恢复」按钮 */
+export async function rollbackPreview(conn) {
+  const info = await rollbackInfo(conn)
+  return {
+    ...info,
+    statements: [],
+    summary: { events: 0, statements: 0 },
+    restoreOnly: true,
+    message: info.available ? 'SQLite 使用 .bak 整库恢复，不生成行级 SQL。' : info.reason,
+  }
+}
+
+/**
+ * 从 <file>.bak 恢复整库。
+ *
+ * 顺序：先把当前文件另存为 .before-restore-*（可反悔）→ 关掉内存缓存 →
+ * 拷贝 .bak 到临时文件再改名，避免写一半损坏。恢复后下次查询会重新打开文件。
+ */
+export async function restoreBackup(conn) {
+  const file = fileOf(conn)
+  const backupPath = `${file}.bak`
+  const backup = statOrNull(backupPath)
+  if (!backup) throw new HttpError(400, `没有可恢复的备份：${backupPath}`)
+  if (backup.size <= 0) throw new HttpError(400, `备份文件为空：${backupPath}`)
+
+  // 关掉内存库，避免恢复后还拿着旧数据
+  const cached = databases.get(String(conn.id))
+  if (cached) {
+    try {
+      cached.db.close()
+    } catch {
+      /* 忽略 */
+    }
+    databases.delete(String(conn.id))
+  }
+
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  let safetyPath = `${file}.before-restore-${stamp}`
+  let suffix = 1
+  while (fs.existsSync(safetyPath)) {
+    safetyPath = `${file}.before-restore-${stamp}-${suffix}`
+    suffix += 1
+  }
+
+  if (fs.existsSync(file)) fs.copyFileSync(file, safetyPath)
+
+  const tmp = `${file}.restore-tmp-${process.pid}-${Date.now()}`
+  try {
+    fs.copyFileSync(backupPath, tmp)
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      /* 临时文件可能没创建成功 */
+    }
+    throw new HttpError(400, `恢复备份失败：${err?.message || err}`)
+  }
+
+  const current = statOrNull(file)
+  return {
+    restored: true,
+    source: 'backup',
+    backupPath,
+    safetyPath: fs.existsSync(safetyPath) ? safetyPath : null,
+    bytes: current?.size ?? backup.size,
+    mtimeMs: current?.mtimeMs ?? null,
+    message: '已从 .bak 恢复；恢复前的当前文件已另存为 .before-restore-*。',
+  }
 }

@@ -2,6 +2,7 @@ import pg from 'pg'
 import { getPool } from '../pools.js'
 import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
+import { runStatementsInTransaction } from '../sql/transaction.js'
 import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
 import { BUILTIN_INSTALL, NETWORK_CAPABILITIES, networkForm } from './meta.js'
 
@@ -292,7 +293,7 @@ export async function streamRows(conn, database, sql, { onFields, onBatch, batch
 }
 
 /** 批量插入：一个事务，多行 VALUES + $n 占位符 */
-export async function bulkInsert(conn, database, { schema, table, columns, rows, batchSize = 500 }) {
+export async function bulkInsert(conn, database, { schema, table, columns, rows, batchSize = 500, onProgress }) {
   const pool = await getPool(conn, database)
   const client = await pool.connect()
   const target = `${quoteId(schema || 'public')}.${quoteId(table)}`
@@ -316,6 +317,7 @@ export async function bulkInsert(conn, database, { schema, table, columns, rows,
         params,
       )
       inserted += result.rowCount ?? chunk.length
+      onProgress?.({ inserted, total: rows.length })
     }
     await client.query('COMMIT')
     return { inserted }
@@ -516,14 +518,18 @@ export async function explain(conn, database, sql) {
 /** 慢 SQL：优先读 pg_stat_statements；扩展没装就给说明 */
 export async function slowQueries(conn, database, { limit = 200, minSeconds = 0 } = {}) {
   const pool = await getPool(conn, null)
+  const wanted = String(database || '').trim()
   try {
     const { rows } = await pool.query(
-      `SELECT query, calls, total_exec_time, mean_exec_time, max_exec_time, rows, shared_blks_read
-         FROM pg_stat_statements
-        WHERE mean_exec_time >= $1
-        ORDER BY mean_exec_time DESC
+      `SELECT s.query, s.calls, s.total_exec_time, s.mean_exec_time, s.max_exec_time,
+              s.rows, s.shared_blks_read, d.datname AS database
+         FROM pg_stat_statements s
+         LEFT JOIN pg_database d ON d.oid = s.dbid
+        WHERE s.mean_exec_time >= $1
+          AND ($3 = '' OR d.datname = $3)
+        ORDER BY s.mean_exec_time DESC
         LIMIT $2`,
-      [Number(minSeconds) * 1000 || 0, Math.min(Math.max(limit, 1), 1000)],
+      [Number(minSeconds) * 1000 || 0, Math.min(Math.max(limit, 1), 1000), wanted],
     )
     return {
       available: true,
@@ -535,7 +541,7 @@ export async function slowQueries(conn, database, { limit = 200, minSeconds = 0 
         maxTime: Number(row.max_exec_time) / 1000 || 0,
         rowsExamined: Number(row.rows) || 0,
         rowsSent: Number(row.rows) || 0,
-        database: '',
+        database: row.database ? String(row.database) : '',
         startTime: null,
         lockTime: 0,
         fromStatements: true,
@@ -556,6 +562,7 @@ export async function slowQueries(conn, database, { limit = 200, minSeconds = 0 
 /** 锁与活动会话 */
 export async function locks(conn, database) {
   const pool = await getPool(conn, null)
+  const wanted = String(database || '').trim()
 
   const { rows: sessions } = await pool.query(
     `SELECT pid, usename, client_addr::text AS client, datname,
@@ -563,22 +570,28 @@ export async function locks(conn, database) {
             state, wait_event_type, wait_event, LEFT(query, 500) AS query
        FROM pg_stat_activity
       WHERE pid <> pg_backend_pid()
+        AND ($1 = '' OR datname = $1)
       ORDER BY query_start NULLS LAST
       LIMIT 200`,
+    [wanted],
   )
 
   const { rows: lockRows } = await pool.query(
     `SELECT l.pid, l.locktype, l.mode, l.granted,
             n.nspname AS schema, c.relname AS relation,
+            d.datname AS database_name,
             EXTRACT(EPOCH FROM (now() - a.query_start))::int AS seconds,
             LEFT(a.query, 300) AS query
        FROM pg_locks l
        LEFT JOIN pg_class c ON c.oid = l.relation
        LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
        LEFT JOIN pg_stat_activity a ON a.pid = l.pid
-      WHERE NOT l.granted OR l.mode <> 'AccessShareLock'
+       LEFT JOIN pg_database d ON d.oid = l.database
+      WHERE (NOT l.granted OR l.mode <> 'AccessShareLock')
+        AND ($1 = '' OR d.datname = $1)
       ORDER BY l.granted, seconds DESC NULLS LAST
       LIMIT 300`,
+    [wanted],
   )
 
   const transactions = sessions
@@ -601,7 +614,7 @@ export async function locks(conn, database) {
       waitingTrx: String(row.pid ?? ''),
       blockingTrx: '',
       threadId: Number(row.pid) || 0,
-      database: String(row.schema ?? ''),
+      database: row.database_name ? String(row.database_name) : String(row.schema ?? ''),
       table: String(row.relation ?? ''),
       index: '',
       lockType: String(row.locktype ?? ''),
@@ -1367,5 +1380,85 @@ export async function runStatement(client, sql, { rowLimit = 0, inTransaction = 
     command: result.command || 'OK',
     affectedRows: typeof result.rowCount === 'number' ? result.rowCount : undefined,
     rowCount: 0,
+  }
+}
+
+/**
+ * 在一个事务里顺序执行一组回滚语句；任何一条失败就整体回滚。
+ * PG 客户端原生支持 BEGIN / COMMIT / ROLLBACK。
+ */
+export async function runTransaction(conn, database, statements) {
+  return withClient(conn, database, (client) => runStatementsInTransaction(client, statements, { label: '回滚' }))
+}
+
+/* ---------------- 自动回滚：PG 没有行级回溯接口 ---------------- */
+
+/**
+ * PostgreSQL 没有 MySQL binlog / Oracle LogMiner 那种「事后读日志生成逆向 SQL」的接口。
+ * 逻辑解码槽只能从创建之后开始解码，读不到建槽之前的已提交事务；
+ * PITR 需要基础备份 + 连续归档，是整库恢复，不是连接里能做的单表回滚。
+ * 所以这里只做能力说明，把原因和替代方案讲清楚。
+ */
+export async function rollbackInfo(conn, database) {
+  const config = { walLevel: '', logicalSlots: '0', archiveMode: '' }
+  try {
+    await withClient(conn, database, async (client) => {
+      try {
+        const result = await client.query('SHOW wal_level')
+        config.walLevel = String(result.rows?.[0]?.wal_level ?? '')
+      } catch {
+        /* 权限不足时留空 */
+      }
+      try {
+        const result = await client.query("SELECT COUNT(*)::int AS n FROM pg_replication_slots WHERE slot_type = 'logical'")
+        config.logicalSlots = String(result.rows?.[0]?.n ?? 0)
+      } catch {
+        /* 忽略 */
+      }
+      try {
+        const result = await client.query('SHOW archive_mode')
+        config.archiveMode = String(result.rows?.[0]?.archive_mode ?? '')
+      } catch {
+        /* 忽略 */
+      }
+    })
+  } catch (err) {
+    return {
+      available: false,
+      source: 'none',
+      label: 'PostgreSQL',
+      reason: `连接 PostgreSQL 读取回滚能力失败：${err?.message || err}`,
+    }
+  }
+
+  const slots = Number(config.logicalSlots) || 0
+  return {
+    available: false,
+    source: 'none',
+    label: 'PostgreSQL',
+    reason: 'PostgreSQL 没有可回溯的行级变更日志，无法对已提交的 DML 生成逆向 SQL',
+    hint:
+      (config.walLevel && config.walLevel !== 'logical'
+        ? `当前 wal_level=${config.walLevel}；即使改成 logical 并建复制槽，也只能解码建槽之后的变更。`
+        : slots
+          ? `已有 ${slots} 个逻辑复制槽，但槽只能解码创建之后的 WAL，补不回历史变更。`
+          : '逻辑解码槽只能读建槽之后的变更；PITR 需要基础备份 + 连续归档，属于整库恢复。') +
+      ' 如需“改错了立刻找回”，建议用审计触发器/逻辑备份，或从备份恢复到新库后对比。',
+    setupSql: [
+      '-- 能力检测',
+      'SHOW wal_level;',
+      'SHOW archive_mode;',
+      "SELECT slot_name, plugin, active FROM pg_replication_slots WHERE slot_type = 'logical';",
+      '',
+      '-- 可选的审计触发器思路（示例，需按表调整）',
+      '-- CREATE TABLE dbshell_undo (id bigserial primary key, at timestamptz default now(), tbl text, op text, old_row jsonb, new_row jsonb);',
+      '-- 在业务表上建 BEFORE INSERT/UPDATE/DELETE 触发器写 dbshell_undo，再按时间窗生成逆向 SQL。',
+    ].join('\n'),
+    config,
+    notes: [
+      'PG 的 WAL 是物理日志，pg_walinspect / pg_waldump 只能看到记录和页，不解码列值。',
+      '逻辑解码（test_decoding / wal2json）只能从复制槽创建之后开始读；UPDATE 的旧值还需要 REPLICA IDENTITY FULL。',
+      'PITR 是整库恢复到新实例，不能在当前连接里做单表行级回滚。',
+    ],
   }
 }

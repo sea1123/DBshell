@@ -17,8 +17,6 @@ function isFileDriver(driver) {
   return getDriverMeta(driver)?.form?.kind === 'file'
 }
 
-let cache = null
-
 function fileExists() {
   try {
     fs.accessSync(FILE)
@@ -28,13 +26,18 @@ function fileExists() {
   }
 }
 
-/** 返回内部结构（密码已解密）：[{ id, name, driver, host, port, user, password, database, ssl }] */
+/**
+ * 读连接列表（内部结构，密码已解密）。
+ *
+ * 以前这里用进程内缓存 `cache` 兜住后续读取，结果同一个数据目录被两个进程用时
+ * （桌面版开了两个窗口、或者桌面版 + `node server/index.js` 同时跑），
+ * A 进程删掉的连接，B 进程的缓存里还在；B 之后随便改一条连接，
+ * `writeAll` 就拿它那份带旧连接的列表覆盖文件 —— 用户看到的就是
+ * 「删了连接，connections.json 里又回来了」。
+ * 文件只有几 KB、增删改都是低频操作，现在每次都从盘上读，天然跟其他实例一致。
+ */
 function readAll() {
-  if (cache) return cache
-  if (!fileExists()) {
-    cache = []
-    return cache
-  }
+  if (!fileExists()) return []
   let raw
   try {
     raw = JSON.parse(fs.readFileSync(FILE, 'utf8'))
@@ -42,7 +45,7 @@ function readAll() {
     throw new HttpError(500, `连接配置文件损坏：${FILE}（${err.message}）`)
   }
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.connections) ? raw.connections : []
-  cache = list.map((c) => ({
+  return list.map((c) => ({
     id: String(c.id),
     name: String(c.name || ''),
     driver: String(c.driver || 'mysql'),
@@ -66,7 +69,6 @@ function readAll() {
     createdAt: c.createdAt || null,
     updatedAt: c.updatedAt || null,
   }))
-  return cache
 }
 
 function writeAll(list) {
@@ -85,7 +87,6 @@ function writeAll(list) {
   const tmp = `${FILE}.${process.pid}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 })
   fs.renameSync(tmp, FILE)
-  cache = list
 }
 
 /** 对外的安全结构：绝不包含密码，只告诉前端「是否已保存密码」 */

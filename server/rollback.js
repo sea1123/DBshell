@@ -19,6 +19,9 @@ import path from 'node:path'
 const CANDIDATE_BINARIES = [
   'mysqlbinlog',
   'mysqlbinlog.exe',
+  // MariaDB 自带的解码工具与 mysqlbinlog 输出格式兼容
+  'mariadb-binlog',
+  'mariadb-binlog.exe',
 ]
 
 const CANDIDATE_DIRS = [

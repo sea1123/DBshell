@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { Connection } from '../types'
+import { useEffect, useState } from 'react'
+import type { CharsetInfo, CollationInfo, Connection } from '../types'
 import { api, ApiError } from '../api'
 import { Modal } from './Modal'
 import { Icon } from './Icon'
@@ -16,9 +16,25 @@ interface Props {
 
 const CHARSETS = ['utf8mb4', 'utf8', 'gbk', 'gb18030', 'latin1', 'binary']
 
+/** 接口拿不到时兜底的常见排序规则（真实列表以服务端 information_schema 为准） */
+const FALLBACK_COLLATIONS: Record<string, string[]> = {
+  utf8mb4: ['utf8mb4_general_ci', 'utf8mb4_unicode_ci', 'utf8mb4_0900_ai_ci', 'utf8mb4_bin'],
+  utf8: ['utf8_general_ci', 'utf8_unicode_ci', 'utf8_bin'],
+  gbk: ['gbk_chinese_ci', 'gbk_bin'],
+  gb18030: ['gb18030_chinese_ci', 'gb18030_bin'],
+  latin1: ['latin1_swedish_ci', 'latin1_general_ci', 'latin1_general_cs', 'latin1_bin'],
+  binary: ['binary'],
+}
+
+const FALLBACK_CHARSETS: CharsetInfo[] = CHARSETS.map((name) => ({ name }))
+const FALLBACK_CATALOG: CollationInfo[] = Object.entries(FALLBACK_COLLATIONS).flatMap(([charset, names]) =>
+  names.map((name) => ({ name, charset, default: false })),
+)
+
 export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props) {
   const toast = useToast()
   const isDrop = mode === 'drop'
+  const isMysqlFamily = ['mysql', 'mariadb', 'tidb'].includes(conn.driver)
 
   const [name, setName] = useState('')
   const [charset, setCharset] = useState('utf8mb4')
@@ -26,6 +42,27 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
   const [confirmText, setConfirmText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [charsetCatalog, setCharsetCatalog] = useState<CharsetInfo[]>(FALLBACK_CHARSETS)
+  const [collationCatalog, setCollationCatalog] = useState<CollationInfo[]>(FALLBACK_CATALOG)
+
+  // MySQL 系：服务端实际的字符集与排序规则列表（失败就继续用内置兜底列表）
+  useEffect(() => {
+    if (isDrop || !isMysqlFamily) return
+    let cancelled = false
+    api
+      .listCollations(conn.id)
+      .then((result) => {
+        if (cancelled) return
+        if (Array.isArray(result.charsets) && result.charsets.length) setCharsetCatalog(result.charsets)
+        if (Array.isArray(result.collations) && result.collations.length) setCollationCatalog(result.collations)
+      })
+      .catch(() => {
+        /* 用内置兜底列表 */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conn.id, isDrop, isMysqlFamily])
 
   const submit = async () => {
     setError(null)
@@ -59,6 +96,24 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
   }
 
   const canSubmit = isDrop ? confirmText === database : name.trim().length > 0
+  const charsetOptions =
+    charset && !charsetCatalog.some((item) => item.name === charset)
+      ? [{ name: charset }, ...charsetCatalog]
+      : charsetCatalog
+  const charsetInfo = charsetCatalog.find((item) => item.name === charset)
+  const serverCollations = collationCatalog.filter((item) => item.charset === charset).map((item) => item.name)
+  const collationOptions = [
+    ...new Set([
+      ...(charsetInfo?.defaultCollation ? [charsetInfo.defaultCollation] : []),
+      ...(FALLBACK_COLLATIONS[charset] || []),
+      ...serverCollations,
+      ...(collation ? [collation] : []),
+    ]),
+  ]
+  const defaultCollation =
+    charsetInfo?.defaultCollation ||
+    collationCatalog.find((item) => item.charset === charset && item.default)?.name ||
+    ''
 
   if (isDrop) {
     return (
@@ -147,26 +202,42 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
           />
         </div>
 
-        {conn.driver === 'mysql' ? (
+        {isMysqlFamily ? (
           <>
             <div className="field">
               <label>字符集</label>
-              <select className="input" value={charset} onChange={(event) => setCharset(event.target.value)}>
-                {CHARSETS.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
+              <select
+                className="input"
+                value={charset}
+                data-charset-select
+                onChange={(event) => {
+                  setCharset(event.target.value)
+                  setCollation('')
+                }}
+              >
+                {charsetOptions.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.name}
                   </option>
                 ))}
               </select>
             </div>
             <div className="field">
-              <label>排序规则（可空）</label>
-              <input
+              <label>排序规则</label>
+              <select
                 className="input"
                 value={collation}
                 onChange={(event) => setCollation(event.target.value)}
-                placeholder="如 utf8mb4_general_ci"
-              />
+                data-collation-select
+              >
+                <option value="">默认{defaultCollation ? `（${defaultCollation}）` : '（跟随字符集）'}</option>
+                {collationOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                    {name === defaultCollation ? '（默认）' : ''}
+                  </option>
+                ))}
+              </select>
             </div>
           </>
         ) : (
@@ -194,7 +265,7 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
       </div>
 
       <div className="designer-hint" style={{ marginTop: 12 }}>
-        {conn.driver === 'mysql'
+        {isMysqlFamily
           ? `将执行：CREATE DATABASE \`name\` DEFAULT CHARACTER SET ${charset}${collation ? ` COLLATE ${collation}` : ''}`
           : '将执行：CREATE DATABASE "name"（留空则用服务器默认编码）'}
       </div>

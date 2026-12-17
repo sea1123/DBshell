@@ -6,7 +6,8 @@
  *     MySQL 用 SHOW CREATE TABLE 原样还原；
  *     PostgreSQL / SQL Server / Oracle / 达梦 / SQLite 用 describeTable 的列信息重拼。
  * - 视图 / 函数 / 存储过程 / 触发器：各驱动用 describeObject 取定义。
- * - 数据：每批 500 行生成 INSERT，边读边写。
+ * - 数据：每批 500 行合并成一条多行 INSERT（Oracle / 达梦保持单行），边读边写。
+ * - 内容：支持 contentMode = 'all' | 'schema' | 'data'（结构 / 数据 / 两者）。
  *
  * 明确不支持：外键依赖顺序、用户/权限、事件调度、序列。
  * Oracle / 达梦的 DROP 用匿名块包一层，避免对象不存在时中断整个导入。
@@ -14,6 +15,7 @@
 
 import { createTableSql, quoteIdent, quoteString } from './ddl.js'
 import { createWriter, safeFileName } from './transfer.js'
+import { contentModeLabel, normalizeContentMode } from './sql/content.js'
 
 /** 每批取多少行去拼 INSERT */
 const ROW_BATCH = 500
@@ -32,8 +34,10 @@ const DIALECT_LABEL = {
   sqlite: 'SQLite',
 }
 
-function header(conn, dialect, database, tables, views, routines, triggers) {
+function header(conn, dialect, database, tables, views, routines, triggers, contentMode = 'all') {
   const now = new Date().toISOString().replace('T', ' ').slice(0, 19)
+  const includeSchema = normalizeContentMode(contentMode) !== 'data'
+  const includeData = normalizeContentMode(contentMode) !== 'schema'
   const importHint = {
     mysql: '可用 mysql 客户端直接导入',
     postgres: '需要先手动建好数据库再执行（psql -f）',
@@ -47,12 +51,13 @@ function header(conn, dialect, database, tables, views, routines, triggers) {
     `-- 数据库：${database}`,
     `-- 类型：${DIALECT_LABEL[dialect] || dialect}`,
     `-- 时间：${now}`,
-    `-- 内容：${tables} 张表，${views} 个视图，${routines} 个函数/存储过程，${triggers} 个触发器`,
+    `-- 内容：${contentModeLabel(contentMode)}`,
+    `-- 范围：${tables} 张表${includeSchema ? `，${views} 个视图，${routines} 个函数/存储过程，${triggers} 个触发器` : '（只导出数据）'}`,
     `--`,
     `-- 说明：`,
     `--   1. ${importHint}；`,
     `--   2. 顺序是「表 → 视图 → 函数 → 触发器」，不包含用户/权限/事件/序列；`,
-    `--   3. 大表数据按每批 ${ROW_BATCH} 行生成 INSERT，导入可能较慢。`,
+    ...(includeData ? [`--   3. 数据按每批 ${ROW_BATCH} 行合并成多行 INSERT。`] : []),
     '',
   ]
   if (dialect === 'mysql') {
@@ -86,11 +91,6 @@ function showCreateValue(rows) {
  */
 function stripDefiner(ddl) {
   return String(ddl || '').replace(/\bDEFINER\s*=\s*`?[^`@\s]*`?@`?[^\s`]*`?\s*/gi, '')
-}
-
-/** 把多行 INSERT 合并成一条，减少文件体积和导入次数 */
-function packInserts(statements) {
-  return statements.join('')
 }
 
 /** SQL 语句统一补分号（定义语句里可能已经带了） */
@@ -131,36 +131,70 @@ function columnSpec(column) {
  * 主入口：边生成边通过 write() 输出，避免整库内容堆在内存里。
  * 返回统计信息。
  */
-export async function dumpDatabase(conn, driver, database, write) {
+export async function dumpDatabase(conn, driver, database, write, { onProgress, contentMode = 'all' } = {}) {
   const dialect = dialectOf(conn)
   const isMysql = dialect === 'mysql'
   const isPg = dialect === 'postgres'
   const isMssql = dialect === 'mssql'
   const isOracleLike = dialect === 'oracle' || dialect === 'dameng'
   const isSqlite = dialect === 'sqlite'
+  const mode = normalizeContentMode(contentMode)
+  const includeSchema = mode !== 'data'
+  const includeData = mode !== 'schema'
 
   const tables = await driver.listTables(conn, database)
   const views = tables.filter((table) => table.type === 'view')
   const baseTables = tables.filter((table) => table.type !== 'view')
 
   let routineList = []
-  try {
-    routineList = await driver.listRoutines(conn, database)
-  } catch {
-    routineList = []
+  if (includeSchema) {
+    try {
+      routineList = await driver.listRoutines(conn, database)
+    } catch {
+      routineList = []
+    }
   }
   let triggerList = []
-  try {
-    triggerList = await driver.listTriggers(conn, database)
-  } catch {
-    triggerList = []
+  if (includeSchema) {
+    try {
+      triggerList = await driver.listTriggers(conn, database)
+    } catch {
+      triggerList = []
+    }
   }
 
-  write(header(conn, dialect, database, baseTables.length, views.length, routineList.length, triggerList.length))
+  write(
+    header(
+      conn,
+      dialect,
+      database,
+      baseTables.length,
+      views.length,
+      routineList.length,
+      triggerList.length,
+      mode,
+    ),
+  )
+
+  const stats = { tables: 0, views: 0, routines: 0, triggers: 0, rows: 0 }
+  // 进度：整库导出按「对象（表/视图/函数/触发器）」计数，数据行数实时累加
+  const objectTotal =
+    baseTables.length + (includeSchema ? views.length + routineList.length + triggerList.length : 0)
+  let objectDone = 0
+  const report = (phase, objectName, action = '') => {
+    if (typeof onProgress !== 'function') return
+    try {
+      onProgress({ phase, objectDone, objectTotal, objectName, rows: stats.rows, action })
+    } catch {
+      /* 进度回调的问题不能打断导出 */
+    }
+  }
 
   // 从零还原时目标库/模式要准备好
   if (isMysql) {
-    write(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database, 'mysql')} DEFAULT CHARACTER SET utf8mb4;\n`)
+    if (includeSchema) {
+      write(`CREATE DATABASE IF NOT EXISTS ${quoteIdent(database, 'mysql')} DEFAULT CHARACTER SET utf8mb4;\n`)
+    }
     write(`USE ${quoteIdent(database, 'mysql')};\n\n`)
   } else if (isMssql) {
     write(`USE ${quoteIdent(database, 'mssql')};\n\n`)
@@ -172,7 +206,6 @@ export async function dumpDatabase(conn, driver, database, write) {
     write(`-- 注意：本脚本直接对目标 SQLite 文件执行\n\n`)
   }
 
-  const stats = { tables: 0, views: 0, routines: 0, triggers: 0, rows: 0 }
   const schemaOf = (table) => (isSqlite ? 'main' : table.schema || (isPg ? 'public' : database))
   const refOf = (name, schema) => {
     if (isMysql) return `${quoteIdent(database, 'mysql')}.${quoteIdent(name, 'mysql')}`
@@ -182,71 +215,84 @@ export async function dumpDatabase(conn, driver, database, write) {
   const createDialect = isMysql ? 'mysql' : isPg ? 'postgres' : dialect
 
   await driver.withClient(conn, database, async (client) => {
+    report('准备导出', '')
+
     /* ---------- 1. 表结构与数据 ---------- */
+    const tablePhase = includeSchema ? (includeData ? '导出表' : '导出表结构') : '导出数据'
     for (const table of baseTables) {
       const schema = schemaOf(table)
       const ref = refOf(table.name, schema)
 
       write(`\n-- ---------- 表 ${schema}.${table.name} ----------\n`)
+      report(tablePhase, table.name, 'start')
       // INSERT 用不带模式前缀的表名，PostgreSQL / MySQL 需要切到目标 schema
       if (isPg) write(`SET search_path TO ${quoteIdent(schema, 'postgres')};\n`)
       else if (isMysql) write(`USE ${quoteIdent(database, 'mysql')};\n`)
 
-      if (isOracleLike) {
-        write(dropBlock(dialect, 'TABLE', ref))
-      } else {
-        write(`DROP TABLE IF EXISTS ${ref};\n`)
-      }
-
-      const detail = await driver.describeTable(conn, database, schema, table.name)
-      if (isMysql) {
-        if (detail?.ddl) write(`${detail.ddl};\n`)
-        else write(`-- 无法获取 ${table.name} 的建表语句（权限不足？）\n`)
-      } else {
-        const spec = {
-          // SQLite 单文件只有一个 main，建表语句不写模式前缀
-          schema: isSqlite ? undefined : schema,
-          table: table.name,
-          comment: detail?.info?.comment || detail?.comment || '',
-          columns: (detail?.columns || []).map(columnSpec),
+      if (includeSchema) {
+        if (isOracleLike) {
+          write(dropBlock(dialect, 'TABLE', ref))
+        } else {
+          write(`DROP TABLE IF EXISTS ${ref};\n`)
         }
-        const statements = createTableSql(spec, createDialect)
-        write(`${statements.join(';\n')};\n`)
+
+        const detail = await driver.describeTable(conn, database, schema, table.name)
+        if (isMysql) {
+          if (detail?.ddl) write(`${detail.ddl};\n`)
+          else write(`-- 无法获取 ${table.name} 的建表语句（权限不足？）\n`)
+        } else {
+          const spec = {
+            // SQLite 单文件只有一个 main，建表语句不写模式前缀
+            schema: isSqlite ? undefined : schema,
+            table: table.name,
+            comment: detail?.info?.comment || detail?.comment || '',
+            columns: (detail?.columns || []).map(columnSpec),
+          }
+          const statements = createTableSql(spec, createDialect)
+          write(`${statements.join(';\n')};\n`)
+        }
       }
 
       // 数据
       let writer = null
       let tableRows = 0
       let wroteAny = false
-      await driver.streamRows(conn, database, `SELECT * FROM ${ref}`, {
-        batchSize: ROW_BATCH,
-        limit: 0,
-        onFields: (fields) => {
-          // 必须先拿到真实列名才能拼 INSERT 的列清单
-          writer = createWriter('sql', {
-            table: table.name,
-            columns: (fields || []).map((field) => ({ name: field.name })),
-            dialect,
-          })
-          write(writer.start())
-        },
-        onBatch: (rows) => {
-          if (!rows.length || !writer) return
-          wroteAny = true
-          tableRows += rows.length
-          write(packInserts(rows.map((row) => writer.row(row))))
-        },
-      })
-      if (wroteAny) write(`-- ${table.name}: ${tableRows} 行\n`)
+      if (includeData) {
+        await driver.streamRows(conn, database, `SELECT * FROM ${ref}`, {
+          batchSize: ROW_BATCH,
+          limit: 0,
+          onFields: (fields) => {
+            // 必须先拿到真实列名才能拼 INSERT 的列清单
+            writer = createWriter('sql', {
+              table: table.name,
+              columns: (fields || []).map((field) => ({ name: field.name })),
+              dialect,
+              insertBatchSize: ROW_BATCH,
+            })
+            write(writer.start())
+          },
+          onBatch: (rows) => {
+            if (!rows.length || !writer) return
+            wroteAny = true
+            tableRows += rows.length
+            stats.rows += rows.length
+            write(writer.rows(rows))
+            report(tablePhase, table.name, 'rows')
+          },
+        })
+      }
+      if (includeData && wroteAny) write(`-- ${table.name}: ${tableRows} 行\n`)
       stats.tables += 1
-      stats.rows += tableRows
+      objectDone += 1
+      report(tablePhase, table.name, 'done')
     }
 
     /* ---------- 2. 视图 ---------- */
-    for (const view of views) {
+    for (const view of includeSchema ? views : []) {
       const schema = schemaOf(view)
       const ref = refOf(view.name, schema)
       write(`\n-- ---------- 视图 ${schema}.${view.name} ----------\n`)
+      report('导出视图', view.name, 'start')
       try {
         if (isPg) {
           const result = await client.query(`SELECT pg_get_viewdef(${quoteString(ref)}::regclass, true)`)
@@ -272,11 +318,14 @@ export async function dumpDatabase(conn, driver, database, write) {
         stats.views += 1
       } catch (err) {
         write(`-- 视图 ${view.name} 导出失败：${err?.message || err}\n`)
+      } finally {
+        objectDone += 1
+        report('导出视图', view.name, 'done')
       }
     }
 
     /* ---------- 3. 函数 / 存储过程 ---------- */
-    for (const routine of routineList) {
+    for (const routine of includeSchema ? routineList : []) {
       const name = routine.name
       const schema = routine.schema || (isPg ? 'public' : database)
       const kind = String(routine.type || routine.routineType || 'function').toUpperCase().includes('PROC')
@@ -284,6 +333,7 @@ export async function dumpDatabase(conn, driver, database, write) {
         : 'FUNCTION'
       const ref = refOf(name, schema)
       write(`\n-- ---------- ${kind} ${schema}.${name} ----------\n`)
+      report('导出函数 / 存储过程', name, 'start')
       try {
         if (isPg) {
           const result = await client.query(
@@ -328,14 +378,18 @@ export async function dumpDatabase(conn, driver, database, write) {
         stats.routines += 1
       } catch (err) {
         write(`-- ${kind} ${name} 导出失败：${err?.message || err}\n`)
+      } finally {
+        objectDone += 1
+        report('导出函数 / 存储过程', name, 'done')
       }
     }
 
     /* ---------- 4. 触发器 ---------- */
-    for (const trigger of triggerList) {
+    for (const trigger of includeSchema ? triggerList : []) {
       const name = trigger.name
       const schema = trigger.schema || schemaOf(trigger)
       write(`\n-- ---------- 触发器 ${name} ----------\n`)
+      report('导出触发器', name, 'start')
       try {
         if (isPg) {
           const result = await client.query(
@@ -368,13 +422,48 @@ export async function dumpDatabase(conn, driver, database, write) {
         stats.triggers += 1
       } catch (err) {
         write(`-- 触发器 ${name} 导出失败：${err?.message || err}\n`)
+      } finally {
+        objectDone += 1
+        report('导出触发器', name, 'done')
       }
     }
 
     if (isMysql) write('\nSET FOREIGN_KEY_CHECKS=1;\n')
+    report('完成', '')
   })
 
   return stats
+}
+
+/**
+ * 单表 SQL 导出时生成「表结构」部分（DROP + CREATE）。
+ * 表名不带模式前缀，和单表导出的 INSERT 保持一致（脚本在目标库/模式下执行）。
+ */
+export async function buildTableExportSchema(conn, driver, { database, schema, table }) {
+  const dialect = dialectOf(conn)
+  const isMysql = dialect === 'mysql'
+  const isOracleLike = dialect === 'oracle' || dialect === 'dameng'
+  const ref = quoteIdent(table, dialect)
+  const drop = isOracleLike
+    ? dropBlock(dialect, 'TABLE', ref)
+    : `DROP TABLE IF EXISTS ${ref};\n`
+
+  const detail = await driver.describeTable(conn, database, schema, table)
+  let create = ''
+  if (isMysql) {
+    create = detail?.ddl ? `${detail.ddl};\n` : ''
+  } else {
+    const createDialect = dialect === 'postgres' ? 'postgres' : dialect
+    const spec = {
+      // 单表导出脚本不带模式前缀，和 INSERT 的表名一致
+      schema: undefined,
+      table,
+      comment: detail?.info?.comment || detail?.comment || '',
+      columns: (detail?.columns || []).map(columnSpec),
+    }
+    create = `${createTableSql(spec, createDialect).join(';\n')};\n`
+  }
+  return { dialect, drop, create }
 }
 
 export function dumpFileName(database) {

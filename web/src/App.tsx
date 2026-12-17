@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import type {
   Connection,
   ToolKind,
-  DatabaseInfo, DriverMeta, PendingEdit, PendingInsertRow, PendingRowChanges, QueryTab, StatementResult, TableInfo, ColumnInfo,
+  DriverMeta, PendingEdit, PendingInsertRow, PendingRowChanges, QueryTab, StatementResult, TableInfo, ColumnInfo,
 } from './types'
 import type { SQLNamespace } from '@codemirror/lang-sql'
 import { api, ApiError, buildPreviewSql } from './api'
@@ -17,6 +17,7 @@ import { TableDesigner } from './components/TableDesigner'
 import { CopyTableDialog } from './components/CopyTableDialog'
 import { DatabaseDialog } from './components/DatabaseDialog'
 import { ImportDatabaseDialog } from './components/ImportDatabaseDialog'
+import { ExportDatabaseDialog } from './components/ExportDatabaseDialog'
 import { UserManager } from './components/UserManager'
 import { HistoryPanel } from './panels/HistoryPanel'
 import { AuditPanel } from './panels/AuditPanel'
@@ -29,8 +30,10 @@ import { desktopUpdates } from './desktop-updates'
 import type { UpdateState } from './desktop-updates'
 import { ExportDialog } from './components/ExportDialog'
 import { ImportDialog } from './components/ImportDialog'
+import { ConvertDialog } from './components/ConvertDialog'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { Modal } from './components/Modal'
+import { Menu } from './components/Menu'
 import { Icon } from './components/Icon'
 import { useToast } from './components/Toast'
 
@@ -53,9 +56,31 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
+/**
+ * 新建标签时的默认 schema / 数据库。
+ *
+ * Oracle 连接的 `database` 字段是「服务名 / SID」（FREEPDB1、ORCL），不是 schema；
+ * 如果把它当 schema 传给驱动，执行 `ALTER SESSION SET CURRENT_SCHEMA = "FREEPDB1"`
+ * 会报 ORA-01435（用户不存在）。所以 Oracle 默认用登录用户的同名 schema，
+ * 驱动里的 ownerOf() 也是这个兜底规则；其他驱动仍用连接上配置的数据库。
+ */
+function defaultDatabaseOf(conn: Connection): string {
+  if (conn.driver === 'oracle') return String(conn.user || '').trim().toUpperCase()
+  return conn.database || ''
+}
+
 /** 表格过滤栏只接受 WHERE 后面的条件：去掉用户顺手写的前缀 WHERE 和首尾空白 */
 function normalizeFilterCondition(text: string): string {
   return String(text || '').trim().replace(/^where\s+/i, '')
+}
+
+/**
+ * 这条 SQL 是不是改结构的语句（建/删/改表、库、视图…）。
+ * 在编辑器里执行成功后要刷新侧栏的表列表与搜索结果，否则删掉的表还挂在左边。
+ */
+function isDdlSql(sql: string): boolean {
+  const text = String(sql || '').replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/|\s)+/g, '')
+  return /^(create|alter|drop|rename|truncate)\b/i.test(text)
 }
 
 /** 过滤条件执行失败时，把语句错误拼成一段能直接看的话 */
@@ -119,8 +144,58 @@ export function App() {
   /** 正在拖动的标签（用于高亮和防止把标签拖到自己身上） */
   const dragTabRef = useRef<string | null>(null)
   const [dragTabId, setDragTabId] = useState<string | null>(null)
+  const tabbarScrollRef = useRef<HTMLDivElement | null>(null)
+  const [tabOverflow, setTabOverflow] = useState(false)
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number } | null>(null)
+  const tabOrder = tabs.map((tab) => tab.id).join(',')
+
+  useEffect(() => {
+    const strip = tabbarScrollRef.current
+    if (!strip) return
+    const update = () => {
+      const overflow = strip.scrollWidth > strip.clientWidth + 1
+      setTabOverflow(overflow)
+      if (!overflow) setTabMenu(null)
+    }
+    update()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
+    observer?.observe(strip)
+    window.addEventListener('resize', update)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [tabs.length])
+
+  useEffect(() => {
+    if (!activeTabId) return
+    const frame = window.requestAnimationFrame(() => {
+      const strip = tabbarScrollRef.current
+      const active = strip
+        ? [...strip.querySelectorAll<HTMLElement>('[data-tab-id]')].find((element) => element.dataset.tabId === activeTabId)
+        : null
+      if (!strip || !active) return
+      const stripRect = strip.getBoundingClientRect()
+      const tabRect = active.getBoundingClientRect()
+      if (tabRect.left < stripRect.left) strip.scrollLeft += tabRect.left - stripRect.left - 12
+      else if (tabRect.right > stripRect.right) strip.scrollLeft += tabRect.right - stripRect.right + 12
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeTabId, tabOrder, tabOverflow])
+
+  /**
+   * 切换「当前连接」：侧栏点连接、点标签、编辑器里切换连接都走这里。
+   * 侧栏选中的库/表如果属于别的连接，一并清掉，
+   * 否则新建查询、顶部按钮还会盯着上一次选中的那个连接。
+   */
+  const focusConnection = useCallback((connId: string) => {
+    if (!connId) return
+    setActiveConnId(connId)
+    setTreeSelection((prev) => (prev && prev.connId !== connId ? null : prev))
+  }, [])
 
   const [dialog, setDialog] = useState<{ mode: 'create' | 'edit'; conn?: Connection } | null>(null)
+  const [convertOpen, setConvertOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Connection | null>(null)
 
   // 表级操作弹窗
@@ -175,7 +250,8 @@ export function App() {
     try {
       const result = await api.listConnections()
       setConnections(result.connections)
-      setActiveConnId((prev) => result.connections.find((c) => c.id === prev)?.id ?? result.connections[0]?.id ?? null)
+      // 启动时不自动选中/展开第一条连接；只有之前选中的连接还在时才保留它
+      setActiveConnId((prev) => result.connections.find((c) => c.id === prev)?.id ?? null)
     } catch (err) {
       toast.err((err as ApiError).message)
     } finally {
@@ -219,8 +295,9 @@ export function App() {
           setTabs((prev) =>
             prev.map((tab) => {
               if (tab.connectionId !== connId || tab.database || tab.response) return tab
+              const conn = connectionByIdRef.current.get(connId)
               const preferred =
-                connectionByIdRef.current.get(connId)?.database ||
+                (conn ? defaultDatabaseOf(conn) : '') ||
                 result.databases.find((db) => !db.system)?.name ||
                 ''
               return preferred ? { ...tab, database: preferred } : tab
@@ -279,7 +356,7 @@ export function App() {
       if (treeSelection && treeSelection.connId === conn.id && treeSelection.database) return treeSelection.database
       const current = tabs.find((tab) => tab.id === activeTabId)
       if (current && current.connectionId === conn.id && current.database) return current.database
-      return conn.database || ''
+      return defaultDatabaseOf(conn)
     },
     [activeTabId, tabs, treeSelection],
   )
@@ -291,16 +368,16 @@ export function App() {
       kind: 'query',
       title: title ?? `查询 ${querySeq.current}`,
       connectionId: conn.id,
-      database: database ?? conn.database ?? '',
+      database: database ?? defaultDatabaseOf(conn),
       sql: initialSql,
       running: false,
       runSeq: 0,
     }
     setTabs((prev) => [...prev, tab])
     setActiveTabId(tab.id)
-    setActiveConnId(conn.id)
+    focusConnection(conn.id)
     return tab
-  }, [])
+  }, [focusConnection])
 
   /** 打开工具面板标签（历史 / 审计 / 诊断）；同类只开一个，重复点击就切换过去 */
   const openToolTab = useCallback(
@@ -312,8 +389,20 @@ export function App() {
       }
       const existing = tabs.find((item) => item.kind === 'tool' && item.tool === tool)
       if (existing) {
+        // 同类工具只开一个：换了连接再点时要把面板切到新连接，
+        // 否则诊断/历史还停在上一个连接上（侧栏已经选中了新连接）。
+        if (conn) {
+          const nextDatabase = database || pickDatabase(conn)
+          setTabs((prev) =>
+            prev.map((item) =>
+              item.id === existing.id
+                ? { ...item, connectionId: conn.id, database: nextDatabase, error: undefined }
+                : item,
+            ),
+          )
+          focusConnection(conn.id)
+        }
         setActiveTabId(existing.id)
-        if (conn) setActiveConnId(conn.id)
         return
       }
       querySeq.current += 1
@@ -323,16 +412,16 @@ export function App() {
         title: titleMap[tool],
         tool,
         connectionId: conn?.id ?? activeConnId ?? '',
-        database: database ?? conn?.database ?? '',
+        database: database ?? (conn ? defaultDatabaseOf(conn) : ''),
         sql: '',
         running: false,
         runSeq: 0,
       }
       setTabs((prev) => [...prev, tab])
       setActiveTabId(tab.id)
-      if (conn) setActiveConnId(conn.id)
+      if (conn) focusConnection(conn.id)
     },
-    [tabs, activeConnId],
+    [tabs, activeConnId, pickDatabase, focusConnection],
   )
 
   /** 新建视图 / 函数 / 触发器：给一份骨架，用户在编辑器里补全后执行 */
@@ -420,6 +509,8 @@ export function App() {
   >(null)
   /** 整库导入弹窗 */
   const [dbImportTarget, setDbImportTarget] = useState<{ conn: Connection; database: string } | null>(null)
+  /** 整库导出进度弹窗 */
+  const [dbExportTarget, setDbExportTarget] = useState<{ conn: Connection; database: string } | null>(null)
   /** 用户管理弹窗 */
   const [userManagerConn, setUserManagerConn] = useState<Connection | null>(null)
   /** SQL 性能分析弹窗的目标 */
@@ -481,7 +572,7 @@ export function App() {
               tab.database,
               tab.schema || tab.database,
               tab.table || tab.title,
-              200,
+              undefined,
               condition,
             )
           : tab.sql)
@@ -492,6 +583,8 @@ export function App() {
       }
       const runSeq = tab.runSeq + 1
       setActiveTabId(tab.id)
+      // 在哪个标签里执行，当前连接就跟着这个标签走（侧栏/状态栏别停在别的连接上）
+      focusConnection(tab.connectionId)
       // 重新执行等于放弃未保存的修改（数据以数据库为准）
       setPendingEdits((prev) => (prev[tab.id]?.length ? { ...prev, [tab.id]: [] } : prev))
       setPendingRows((prev) => {
@@ -552,6 +645,14 @@ export function App() {
               : item,
           ),
         )
+        // 执行了改结构的 SQL：侧栏的库/表列表与搜索结果也要跟着刷新
+        if (
+          !response.transaction?.rolledBack &&
+          response.statements.some((statement) => statement.status !== 'error' && isDdlSql(statement.sql))
+        ) {
+          setRefreshSignal((value) => value + 1)
+          loadDatabases(tab.connectionId, true)
+        }
         const failedList = response.statements.filter((s) => s.status === 'error')
         const okCount = response.statements.length - failedList.length
         if (failedList.length) {
@@ -575,7 +676,7 @@ export function App() {
         )
       }
     },
-    [toast],
+    [toast, focusConnection, loadDatabases],
   )
 
   /** 刷新当前标签：表标签重新取这张表的数据，查询标签重跑当前 SQL */
@@ -597,6 +698,7 @@ export function App() {
       )
       if (existing) {
         setActiveTabId(existing.id)
+        focusConnection(conn.id)
         setTabs((prev) => prev.map((item) => (item.id === existing.id ? { ...item, view } : item)))
         if (view === 'data' && !existing.response && !existing.running) {
           void execute(existing, undefined, {
@@ -622,10 +724,10 @@ export function App() {
       }
       setTabs((prev) => [...prev, tab])
       setActiveTabId(tab.id)
-      setActiveConnId(conn.id)
+      focusConnection(conn.id)
       if (view === 'data') void execute(tab)
     },
-    [execute, tabs],
+    [execute, tabs, focusConnection],
   )
 
   const closeTab = useCallback(
@@ -635,10 +737,12 @@ export function App() {
       const rest = tabs.filter((tab) => tab.id !== tabId)
       setTabs(rest)
       if (activeTabId === tabId) {
-        setActiveTabId(rest[Math.min(index, rest.length - 1)]?.id ?? null)
+        const next = rest[Math.min(index, rest.length - 1)] ?? null
+        setActiveTabId(next?.id ?? null)
+        if (next) focusConnection(next.connectionId)
       }
     },
-    [tabs, activeTabId],
+    [tabs, activeTabId, focusConnection],
   )
 
   const updateTab = useCallback((tabId: string, patch: Partial<QueryTab>) => {
@@ -1095,8 +1199,16 @@ export function App() {
   }, [execute, loadDatabases, tabs, toast, truncateOpts, truncateTarget])
 
   const activeTab = useMemo(() => tabs.find((tab) => tab.id === activeTabId) ?? null, [tabs, activeTabId])
+  /**
+   * 当前连接。以「最近点的连接/标签」activeConnId 为准：
+   * 侧栏点了达梦，即使前台还开着 SQL Server 的标签，顶部按钮和状态栏也应该显示达梦；
+   * 点回标签时 activeConnId 会跟着标签走（见 focusConnection）。
+   */
   const activeConnection = useMemo(
-    () => connections.find((conn) => conn.id === (activeTab?.connectionId ?? activeConnId)) ?? null,
+    () =>
+      connections.find((conn) => conn.id === activeConnId) ??
+      connections.find((conn) => conn.id === activeTab?.connectionId) ??
+      null,
     [connections, activeTab, activeConnId],
   )
 
@@ -1174,8 +1286,8 @@ export function App() {
   /* ---------------- 连接增删改 ---------------- */
 
   const handleActivate = useCallback((conn: Connection) => {
-    setActiveConnId(conn.id)
-  }, [])
+    focusConnection(conn.id)
+  }, [focusConnection])
 
   const handleSaved = useCallback(
     (conn: Connection, mode: 'create' | 'edit') => {
@@ -1183,7 +1295,7 @@ export function App() {
         const exists = prev.some((item) => item.id === conn.id)
         return exists ? prev.map((item) => (item.id === conn.id ? conn : item)) : [...prev, conn]
       })
-      setActiveConnId(conn.id)
+      focusConnection(conn.id)
       setRefreshSignal((value) => value + 1)
       delete dbStateRef.current[conn.id]
       setDbStates({ ...dbStateRef.current })
@@ -1194,7 +1306,7 @@ export function App() {
         loadDatabases(conn.id, true)
       }
     },
-    [loadDatabases, openQueryTab],
+    [focusConnection, loadDatabases, openQueryTab],
   )
 
   const confirmDelete = async () => {
@@ -1260,6 +1372,16 @@ export function App() {
   const tabConnection = activeTab ? connections.find((conn) => conn.id === activeTab.connectionId) ?? null : null
   const tabDatabases = activeTab ? dbStates[activeTab.connectionId]?.list ?? [] : []
   const tabSchema = activeTab ? schemaMap[`${activeTab.connectionId}::${activeTab.database}`] : undefined
+
+  /**
+   * 状态栏的「库」跟当前连接走；前台标签属于别的连接时，
+   * 不要把这个标签的库显示在新连接的旁边（点了侧栏新连接后尤其明显）。
+   */
+  const currentDatabase = activeConnection
+    ? activeTab && activeTab.connectionId === activeConnection.id && activeTab.database
+      ? activeTab.database
+      : pickDatabase(activeConnection)
+    : ''
 
   const lastRunInfo = (() => {
     if (!activeTab?.response) return null
@@ -1378,6 +1500,18 @@ export function App() {
         onRemoveInsert={(statementIndex, rowKey) => removePendingRow(activeTab.id, rowKey)}
         onSetRowValue={(rowKey, column, value) => setPendingRowValue(activeTab.id, rowKey, column, value)}
         onToggleDelete={(statementIndex, rowIndex) => togglePendingDelete(activeTab.id, rowIndex)}
+        onRowsCopied={(target) => {
+          // 目标表正开着的话重新取一次数据，马上能看到复制进去的行
+          setRefreshSignal((value) => value + 1)
+          const open = tabs.find(
+            (item) =>
+              item.kind === 'table' &&
+              item.connectionId === target.connectionId &&
+              item.database === target.database &&
+              item.table === target.table,
+          )
+          if (open) void execute(open)
+        }}
       />
     ) : null
 
@@ -1398,6 +1532,15 @@ export function App() {
         </button>
         <button
           className="btn sm"
+          data-action="open-convert"
+          onClick={() => setConvertOpen(true)}
+          title="把 Excel / CSV / JSON 转成 SQL、CSV、JSON 或 Excel；也可以直接导入已有表"
+        >
+          <Icon name="upload" size={13} />
+          导入转换
+        </button>
+        <button
+          className="btn sm"
           disabled={!activeConnection || !can(activeConnection, 'users')}
           onClick={() => activeConnection && setUserManagerConn(activeConnection)}
           title={
@@ -1413,7 +1556,7 @@ export function App() {
         <div className="topbar-divider" />
         <button
           className="btn sm"
-          onClick={() => openToolTab('history', activeConnection, activeTab?.database || (activeConnection ? pickDatabase(activeConnection) : ''))}
+          onClick={() => openToolTab('history', activeConnection, activeConnection ? pickDatabase(activeConnection) : '')}
           title="查看执行过的 SQL，支持时间与增删改查筛选"
           data-action="open-history"
         >
@@ -1422,7 +1565,7 @@ export function App() {
         </button>
         <button
           className="btn sm"
-          onClick={() => openToolTab('audit', activeConnection, activeTab?.database || (activeConnection ? pickDatabase(activeConnection) : ''))}
+          onClick={() => openToolTab('audit', activeConnection, activeConnection ? pickDatabase(activeConnection) : '')}
           title="谁改了哪张表：记录增删改与删除对象操作"
           data-action="open-audit"
         >
@@ -1431,12 +1574,12 @@ export function App() {
         </button>
         <button
           className="btn sm"
-          disabled={!activeConnection || !can(activeConnection, 'diagnose')}
-          onClick={() => openToolTab('diagnose', activeConnection, activeTab?.database || (activeConnection ? pickDatabase(activeConnection) : ''))}
+          disabled={!activeConnection || (!can(activeConnection, 'diagnose') && !can(activeConnection, 'rollback'))}
+          onClick={() => openToolTab('diagnose', activeConnection, activeConnection ? pickDatabase(activeConnection) : '')}
           title={
-            activeConnection && !can(activeConnection, 'diagnose')
-              ? '当前数据库类型暂不支持诊断'
-              : '慢 SQL、锁与长事务、binlog'
+            activeConnection && !can(activeConnection, 'diagnose') && !can(activeConnection, 'rollback')
+              ? '当前数据库类型暂不支持诊断 / 自动回滚'
+              : '慢 SQL、锁与长事务、自动回滚'
           }
           data-action="open-diagnose"
         >
@@ -1456,7 +1599,7 @@ export function App() {
           width={sidebarWidth}
           connections={connections}
           loading={loadingConnections}
-          activeConnId={activeTab?.connectionId ?? activeConnId}
+          activeConnId={activeConnId ?? activeTab?.connectionId ?? null}
           dbStates={dbStates}
           refreshSignal={refreshSignal}
           onLoadDatabases={loadDatabases}
@@ -1516,14 +1659,7 @@ export function App() {
           onCreateDatabase={(conn) => setDbDialog({ mode: 'create', conn })}
           onDropDatabase={(conn, database) => setDbDialog({ mode: 'drop', conn, database })}
           onExportDatabase={(conn, database) => {
-            const url = api.exportDatabaseUrl(conn.id, database)
-            const link = document.createElement('a')
-            link.href = url
-            link.rel = 'noopener'
-            document.body.appendChild(link)
-            link.click()
-            link.remove()
-            toast.ok(`正在导出 ${database} 的 SQL 脚本`)
+            setDbExportTarget({ conn, database })
           }}
           onImportDatabase={(conn, database) => setDbImportTarget({ conn, database })}
           onManageUsers={(conn) => setUserManagerConn(conn)}
@@ -1534,7 +1670,7 @@ export function App() {
 
         <section className="workspace">
           <div className="tabbar">
-            <div className="tabbar-scroll">
+            <div className="tabbar-scroll" ref={tabbarScrollRef}>
               {tabs.map((tab) => (
                 <div
                   key={tab.id}
@@ -1545,6 +1681,7 @@ export function App() {
                     // 拖动刚结束时不要顺带把这次点击当成切标签
                     if (dragTabRef.current) return
                     setActiveTabId(tab.id)
+                    focusConnection(tab.connectionId)
                   }}
                   onAuxClick={(event) => {
                     if (event.button === 1) closeTab(tab.id)
@@ -1621,6 +1758,9 @@ export function App() {
                   </button>
                 </div>
               ))}
+            </div>
+
+            <div className="tabbar-actions">
               <button
                 className="tab-plus"
                 onClick={createQueryTab}
@@ -1629,9 +1769,40 @@ export function App() {
               >
                 <Icon name="plus" size={14} />
               </button>
-            </div>
-
-            <div className="tabbar-actions">
+              {tabOverflow ? (
+                <>
+                  <button
+                    className="tabbar-action tabbar-scroll-button"
+                    onClick={() => tabbarScrollRef.current?.scrollBy({ left: -280, behavior: 'smooth' })}
+                    title="向左浏览标签"
+                    aria-label="向左浏览标签"
+                    data-action="scroll-tabs-left"
+                  >
+                    <Icon name="chevron-right" size={13} className="tabbar-chevron-left" />
+                  </button>
+                  <button
+                    className="tabbar-action"
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect()
+                      setTabMenu({ x: rect.left - 220, y: rect.bottom + 2 })
+                    }}
+                    title="显示全部标签"
+                    aria-label="显示全部标签"
+                    data-action="tab-overflow-picker"
+                  >
+                    <Icon name="more" size={15} />
+                  </button>
+                  <button
+                    className="tabbar-action tabbar-scroll-button"
+                    onClick={() => tabbarScrollRef.current?.scrollBy({ left: 280, behavior: 'smooth' })}
+                    title="向右浏览标签"
+                    aria-label="向右浏览标签"
+                    data-action="scroll-tabs-right"
+                  >
+                    <Icon name="chevron-right" size={13} />
+                  </button>
+                </>
+              ) : null}
               <button
                 className="tabbar-action refresh"
                 onClick={() => activeTab && refreshActive(activeTab)}
@@ -1656,6 +1827,23 @@ export function App() {
               </button>
             </div>
           </div>
+
+          {tabMenu ? (
+            <Menu
+              x={tabMenu.x}
+              y={tabMenu.y}
+              minWidth={240}
+              onClose={() => setTabMenu(null)}
+              items={tabs.map((tab) => ({
+                label: `${tab.id === activeTabId ? '● ' : ''}${tab.title}`,
+                icon: tab.kind === 'table' ? 'table' : tab.kind === 'tool' ? 'schema' : 'terminal',
+                onClick: () => {
+                  setActiveTabId(tab.id)
+                  focusConnection(tab.connectionId)
+                },
+              }))}
+            />
+          ) : null}
 
           {activeTab ? (
             <>
@@ -1696,6 +1884,7 @@ export function App() {
                   {activeTab.tool === 'history' ? (
                     <HistoryPanel
                       connectionId={activeTab.connectionId || undefined}
+                      connectionName={tabConnection?.name}
                       onLoadSql={(sql, database) => {
                         const conn = tabConnection ?? activeConnection
                         if (conn) {
@@ -1706,6 +1895,8 @@ export function App() {
                   ) : null}
                   {activeTab.tool === 'audit' ? (
                     <AuditPanel
+                      connectionId={activeTab.connectionId || undefined}
+                      connectionName={tabConnection?.name}
                       onLoadSql={(sql) => {
                         const conn = tabConnection ?? activeConnection
                         if (conn) openQueryTab(conn, activeTab.database, sql, '审计还原')
@@ -1716,8 +1907,9 @@ export function App() {
                     <DiagnosePanel
                       conn={tabConnection}
                       database={activeTab.database}
-                      databases={(dbStates[tabConnection.id]?.list ?? []).map((item: DatabaseInfo) => item.name)}
-                      onPickDatabase={(name) => updateTab(activeTab.id, { database: name })}
+                      canBinlog={can(tabConnection, 'binlog')}
+                      canRollback={can(tabConnection, 'rollback')}
+                      canDiagnose={can(tabConnection, 'diagnose')}
                       onLoadSql={(sql, database) => {
                         const conn = tabConnection ?? activeConnection
                         if (conn) openQueryTab(conn, database || activeTab.database, sql, '诊断载入')
@@ -1738,11 +1930,11 @@ export function App() {
                     onChange={(event) => {
                       const conn = connections.find((item) => item.id === event.target.value)
                       if (!conn) return
-                      setActiveConnId(conn.id)
+                      focusConnection(conn.id)
                       loadDatabases(conn.id)
                       updateTab(activeTab.id, {
                         connectionId: conn.id,
-                        database: conn.database || '',
+                        database: defaultDatabaseOf(conn),
                         response: undefined,
                         error: undefined,
                       })
@@ -1907,7 +2099,7 @@ export function App() {
       <footer className="statusbar">
         <span className={`dot ${activeConnection ? 'ok' : ''}`} />
         <span>{activeConnection ? <strong>{activeConnection.name}</strong> : '未连接'}</span>
-        {activeTab?.database ? <span>库 <strong>{activeTab.database}</strong></span> : null}
+        {currentDatabase ? <span>库 <strong>{currentDatabase}</strong></span> : null}
         {activeTab ? <span>{tabs.length} 个标签 · {activeTab.running ? '执行中…' : '就绪'}</span> : null}
         <span className="grow" />
         {lastRunInfo ? <span>{lastRunInfo}</span> : null}
@@ -1932,8 +2124,18 @@ export function App() {
           database={dbImportTarget.database}
           onClose={() => setDbImportTarget(null)}
           onDone={() => {
+            // SQL 脚本可能建表/删表：侧栏树与搜索结果一起刷新
+            setRefreshSignal((value) => value + 1)
             void loadDatabases(dbImportTarget.conn.id, true)
           }}
+        />
+      ) : null}
+
+      {dbExportTarget ? (
+        <ExportDatabaseDialog
+          conn={dbExportTarget.conn}
+          database={dbExportTarget.database}
+          onClose={() => setDbExportTarget(null)}
         />
       ) : null}
 
@@ -2117,6 +2319,24 @@ export function App() {
           onDone={() => {
             const tab = tabs.find(
               (item) => item.kind === 'table' && item.table === importTarget.table && item.database === importTarget.database,
+            )
+            if (tab) void execute(tab)
+          }}
+        />
+      ) : null}
+
+      {convertOpen ? (
+        <ConvertDialog
+          connections={connections}
+          activeConnectionId={activeConnection?.id ?? null}
+          onClose={() => setConvertOpen(false)}
+          onImported={(target) => {
+            const tab = tabs.find(
+              (item) =>
+                item.kind === 'table' &&
+                item.connectionId === target.connectionId &&
+                item.database === target.database &&
+                item.table === target.table,
             )
             if (tab) void execute(tab)
           }}

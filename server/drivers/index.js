@@ -86,6 +86,7 @@ const METHOD_LABELS = {
   tableIndexes: '查看索引',
   createDatabase: '新建数据库',
   dropDatabase: '删除数据库',
+  listCollations: '读取排序规则',
   listUsers: '用户管理',
   getUserGrants: '查看权限',
   buildUserSql: '生成用户 SQL',
@@ -101,6 +102,9 @@ const METHOD_LABELS = {
   binlogRollback: 'binlog 回滚',
   setDiagnosticSwitch: '修改诊断开关',
   runTransaction: '整体事务',
+  rollbackInfo: '自动回滚',
+  rollbackPreview: '生成回滚 SQL',
+  restoreBackup: '恢复备份',
 }
 
 /** 没有对应功能、但调用方会直接调用的方法，给一个无副作用的空实现 */

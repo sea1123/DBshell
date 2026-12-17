@@ -74,7 +74,7 @@ try {
     assert.equal(meta.label, 'SQLite')
     assert.equal(meta.form.kind, 'file')
     assert.equal(meta.form.fields[0].key, 'file')
-    assert.deepEqual(meta.capabilities.sort(), ['browse', 'ddl', 'edit', 'export', 'index', 'query'])
+    assert.deepEqual(meta.capabilities.sort(), ['browse', 'ddl', 'edit', 'export', 'index', 'query', 'rollback'])
   })
   await check('test() 返回 SQLite 版本', async () => {
     const result = await driver.test(conn)

@@ -811,6 +811,229 @@ textarea {
   white-space: nowrap;
 }
 
+/* ---------- 导入文件转换 ---------- */
+
+.convert-source {
+  margin-bottom: 0;
+}
+
+.convert-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.convert-fieldset .wizard-section {
+  margin-bottom: 0;
+}
+
+.convert-sheet-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 12px;
+}
+
+.convert-single-sheet {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-subtle);
+  color: var(--ink-2);
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.convert-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 250px;
+  overflow: auto;
+  padding: 2px 2px 2px 0;
+}
+
+.convert-column {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 132px;
+  align-items: center;
+  gap: 8px;
+}
+
+.convert-column.off {
+  opacity: 0.62;
+}
+
+.convert-column .input,
+.convert-column .select {
+  height: 26px;
+  font-size: 12px;
+}
+
+.convert-col-include {
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.convert-col-include input {
+  width: 13px;
+  height: 13px;
+}
+
+.convert-issue {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #96650a;
+  background: #fff8ec;
+  border: 1px solid #f0c98a;
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+
+.convert-preview-wrap {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 240px;
+  overflow: auto;
+  background: var(--panel);
+}
+
+.convert-preview {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 11.5px;
+}
+
+.convert-preview th,
+.convert-preview td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.convert-preview th:last-child,
+.convert-preview td:last-child {
+  border-right: 0;
+}
+
+.convert-preview th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel-subtle);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.convert-preview th.off {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.convert-preview-note {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.6;
+}
+
+.convert-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.convert-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.convert-mode:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-subtle);
+}
+
+.convert-mode.active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.convert-mode.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.convert-mode.disabled:hover {
+  border-color: var(--border);
+  background: var(--panel);
+}
+
+.convert-mode input {
+  margin-top: 2px;
+  accent-color: var(--blue);
+}
+
+.convert-mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.convert-mode-title {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.convert-mode-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.convert-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-subtle);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.convert-target-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.convert-sql-preview {
+  max-height: 50vh;
+}
+
 .import-columns {
   display: flex;
   flex-wrap: wrap;
@@ -929,11 +1152,76 @@ textarea {
   white-space: nowrap;
 }
 
+.kv-private-input,
+.struct-private-note-input {
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-subtle);
+  color: var(--ink);
+  font: inherit;
+}
+
+.kv-private-input:hover,
+.struct-private-note-input:hover {
+  border-color: var(--border-strong);
+  background: var(--panel);
+}
+
+.kv-private-input:focus,
+.struct-private-note-input:focus {
+  border-color: var(--blue);
+  outline: 2px solid var(--blue-soft);
+  background: var(--panel);
+}
+
+.struct-private-note-hint {
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 400;
+}
+
 .struct-table-wrap {
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 6px;
   max-height: 360px;
+}
+
+.struct-table-wrap.struct-columns-wrap {
+  flex: none;
+  max-height: none;
+  min-height: 120px;
+}
+
+.struct-height-resizer {
+  height: 8px;
+  flex: none;
+  margin-top: -6px;
+  border-radius: 4px;
+  cursor: row-resize;
+  touch-action: none;
+  position: relative;
+}
+
+.struct-height-resizer::after {
+  content: '';
+  position: absolute;
+  left: calc(50% - 22px);
+  top: 3px;
+  width: 44px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  opacity: 0.55;
+}
+
+.struct-height-resizer:hover::after {
+  background: var(--blue);
+  opacity: 1;
 }
 
 .struct-table {
@@ -1252,6 +1540,17 @@ textarea {
   opacity: 0.95;
 }
 
+.tree-private-alias {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--blue-dark);
+  font-size: 10.5px;
+}
+
 /* 列行比表行缩进更深，注释留一点余地给类型 */
 .tree-row[data-node="column"] > .tree-comment {
   max-width: 116px;
@@ -1344,7 +1643,9 @@ textarea {
   line-height: 1.7;
 }
 
-.empty-side .icon {
+/* 只给空状态自己的大图标加间距；按钮里的小图标（+）不能吃这个 margin，
+   否则会被顶到按钮上沿、和文字对不齐 */
+.empty-side > .icon {
   margin: 0 auto 10px;
   color: var(--border-strong);
 }
@@ -1435,6 +1736,14 @@ textarea {
   display: flex;
   align-items: stretch;
   border-left: 1px solid var(--border);
+}
+
+.tabbar-scroll-button {
+  width: 26px;
+}
+
+.tabbar-chevron-left {
+  transform: rotate(180deg);
 }
 
 .tabbar-action {
@@ -2456,6 +2765,11 @@ textarea {
   color: #a02117;
 }
 
+.test-result.err span {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .test-result.pending {
   background: var(--panel-subtle);
   color: var(--ink-2);
@@ -3232,6 +3546,13 @@ body.col-resizing * {
   margin-left: auto;
 }
 
+.tool-connection {
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .chip {
   height: 24px;
   padding: 0 9px;
@@ -3852,6 +4173,103 @@ body.col-resizing * {
   min-width: 230px;
   max-width: 360px;
 }
+
+/* 自动回滚：按驱动泛化后的补充样式 */
+.rollback-head .rb-refresh {
+  margin-left: auto;
+  flex: none;
+}
+
+.rb-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 0 9px;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.rb-error-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.rb-hint {
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--panel-soft);
+  color: var(--ink-2);
+  line-height: 1.65;
+}
+
+.rb-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rb-setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rb-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rb-setup pre {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--ink-2);
+}
+
+.rb-note-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  line-height: 1.7;
+}
+
+.rb-backup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rb-backup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.rb-backup-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--panel-soft);
+  font-size: 11.5px;
+}
+
+.rb-backup-grid code {
+  word-break: break-all;
+  font-size: 11.5px;
+}
+
+.rb-file-field {
+  flex: 0 0 auto;
+}
 /* 历史 / 审计：显示记录文件的实际路径 */
 /* 路径条是页头的一部分，不能 sticky —— 否则会和表头叠在同一位置 */
 .history-path {
@@ -4134,6 +4552,25 @@ body.col-resizing * {
   min-width: 0;
   font-family: var(--mono);
   font-size: 11.5px;
+}
+
+/* 只读展示的数据目录：不再用输入框，避免看起来像能改 */
+.settings-path-value {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-subtle);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  word-break: break-all;
+  user-select: text;
 }
 
 .settings-kv {
@@ -4975,6 +5412,61 @@ body.col-resizing * {
   color: var(--ink);
 }
 
+/* 导入 / 导出任务进度（导出必须全部写完才生成文件） */
+.transfer-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.transfer-progress-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.transfer-progress-track {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--panel-sunken);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.transfer-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--blue), #5b8df5);
+  transition: width 0.25s ease;
+}
+
+.transfer-progress-bar.indeterminate {
+  width: 35%;
+  animation: transfer-progress-slide 1.1s ease-in-out infinite;
+}
+
+.transfer-progress-bar.error {
+  background: var(--danger);
+}
+
+.transfer-progress-detail {
+  min-height: 16px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  word-break: break-all;
+}
+
+@keyframes transfer-progress-slide {
+  from {
+    margin-left: -35%;
+  }
+  to {
+    margin-left: 100%;
+  }
+}
+
 .update-done {
   display: flex;
   align-items: center;
@@ -5346,4 +5838,145 @@ body.col-resizing * {
   font-size: 12px;
   line-height: 1.6;
   color: var(--ink-3);
+}
+
+/* 表格 →「复制到表中」弹窗 */
+.copy-rows-summary {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.copy-target-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copy-target-database {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.copy-target-database label {
+  flex: none;
+  white-space: nowrap;
+}
+
+.copy-target-database .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.copy-target-database-warn {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--warn);
+}
+
+.copy-target-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.copy-target-search {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.copy-target-search .search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
+.copy-target-search .input {
+  width: 100%;
+  padding-left: 26px;
+}
+
+.copy-target-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 240px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.copy-target-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  flex: none;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.copy-target-row:hover {
+  background: var(--hover);
+}
+
+.copy-target-row.active {
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+}
+
+.copy-target-name {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-target-comment {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-target-meta {
+  margin-left: auto;
+  flex: none;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.copy-map {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-subtle);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-2);
+  word-break: break-word;
+}
+
+.copy-map-warn {
+  color: var(--warn);
 }
