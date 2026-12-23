@@ -1,6 +1,6 @@
 import type {
   CharsetInfo, CollationInfo, ColumnInfo, Connection, ConnectionInput, ContentMode, DatabaseImportResult, DatabaseInfo, DbUser, DdlResult, DriverMeta, ExportFormat, ExportJobState, ImportProgressEvent, ImportResult,
-  QueryResponse, RowMutationResult, RoutineInfo, SearchResultItem, TableDetail, TableInfo, TableSpec, TestResult,
+  QueryResponse, RowMutationResult, RoutineInfo, SavedQuery, SearchResultItem, TableDetail, TableInfo, TableSpec, TestResult,
   TriggerInfo, UserGrants, UserPayload, HistoryRecord, AuditRecord, AnalysisResult, SlowQueryResult, TableChildren, IndexInfo, IndexChange,
   LocksResult, BinlogInfoResult, BinlogEventsResult, RollbackInfoResult, RollbackPreviewResult, RollbackStatement,
   ConvertUploadInfo, ConvertPreview, ConvertRunPayload,
@@ -242,13 +242,14 @@ export const api = {
   listCollations: (id: string) =>
     request<{ charsets: CharsetInfo[]; collations: CollationInfo[] }>(`/connections/${id}/collations`),
 
-  createDatabase: (payload: { connectionId: string; name: string; charset?: string; collation?: string }) =>
+  createDatabase: (payload: { connectionId: string; name: string; charset?: string; collation?: string; owner?: string }) =>
     request<{ ok: boolean; database: string; sql: string }>(`/connections/${payload.connectionId}/databases`, {
       method: 'POST',
       body: JSON.stringify({
         name: payload.name,
         charset: payload.charset || undefined,
         collation: payload.collation || undefined,
+        owner: payload.owner || undefined,
       }),
     }),
 
@@ -423,6 +424,17 @@ export const api = {
     ),
 
   clearAudit: () => request<{ ok: boolean; deleted: number }>('/audit/clear', { method: 'POST' }),
+  /** 已保存查询（数据目录 saved-queries.json） */
+  listSavedQueries: () => request<{ queries: SavedQuery[] }>('/saved-queries'),
+  saveSavedQuery: (payload: { id?: string; name: string; sql: string; overwrite?: boolean }) =>
+    request<{ query: SavedQuery }>('/saved-queries', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteSavedQuery: (id: string) =>
+    request<{ ok: boolean; deleted: number }>(`/saved-queries/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   dataDir: () =>
     request<{
       dir: string
@@ -438,6 +450,8 @@ export const api = {
         drivers: string
         /** 桌面版本机私有视图注释 view-annotations.json */
         annotations: string
+        /** 已保存查询 saved-queries.json */
+        savedQueries: string
       }
     }>('/data-dir'),
 
@@ -637,6 +651,8 @@ export const api = {
     limit?: number
     estimatedRows?: number
     contentMode?: ContentMode
+    /** 只导出这些列（列名来自目标表）；不传 / undefined 表示导出全部列 */
+    columns?: string[]
   }) =>
     request<ExportJobState>('/export/jobs', {
       method: 'POST',
@@ -651,7 +667,15 @@ export const api = {
   /** 导出走浏览器下载，这里只拼 URL */
   exportUrl: (
     connectionId: string,
-    payload: { database: string; schema?: string; table: string; format: string; where?: string; limit?: number },
+    payload: {
+      database: string
+      schema?: string
+      table: string
+      format: string
+      where?: string
+      limit?: number
+      columns?: string[]
+    },
   ) =>
     `/api/export${qs({
       connectionId,
@@ -661,6 +685,7 @@ export const api = {
       format: payload.format,
       where: payload.where,
       limit: payload.limit,
+      columns: payload.columns?.length ? JSON.stringify(payload.columns) : undefined,
     })}`,
 
   exportFormats: () => request<{ formats: ExportFormat[]; xlsxRowLimit: number }>('/export/formats'),
@@ -691,6 +716,9 @@ export const api = {
       columns: string[]
       rowCount: number
       format: string
+      dialect?: string
+      table?: string
+      schema?: string
     }>('/convert/run', {
       method: 'POST',
       body: JSON.stringify({ ...payload, delivery: 'content' }),

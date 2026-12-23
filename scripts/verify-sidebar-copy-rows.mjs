@@ -5,8 +5,8 @@
  * 覆盖四条用户反馈：
  *   0. 软件启动时不自动选中/展开第一条连接，也不自动读库；
  *   1. 点连接/展开非当前连接时自动读库列表，不用手动点「刷新库列表」；展开库后自动出表；
- *   2. 右击连接行弹出和「…」按钮相同的菜单（新建数据库 / 用户管理 / 刷新库列表 /
- *      编辑连接 / 测试连接 / 删除连接）；
+ *   2. 右击连接行弹出和「…」按钮相同的菜单（SQLite：刷新库列表 / 编辑连接 /
+ *      测试连接 / 删除连接，不显示新建数据库、用户管理）；
  *   3. 搜索状态下执行 DDL（新建表）或右键删除表后，左侧搜索结果跟着刷新；
  *   4. 表格工具行新增「复制到表中」：选中行 → 选目标表 → 按列名写入；CSV 按钮已移除。
  *   5. 「复制到表中」的目标库可切换：默认当前库，也能选同一个连接里的其它库
@@ -207,9 +207,11 @@ async function main() {
     const menuItems = await page.$$eval('.menu-item', (els) =>
       els.map((el) => el.textContent?.trim() || '').filter(Boolean),
     )
-    for (const label of ['新建数据库', '用户管理', '刷新库列表', '编辑连接', '测试连接', '删除连接']) {
+    for (const label of ['刷新库列表', '编辑连接', '测试连接', '删除连接']) {
       check(menuItems.some((item) => item.includes(label)), `右键菜单包含「${label}」`)
     }
+    check(!menuItems.some((item) => item.includes('新建数据库')), 'SQLite 连接菜单不显示「新建数据库」')
+    check(!menuItems.some((item) => item.includes('用户管理')), 'SQLite 连接菜单不显示「用户管理」')
     await page.keyboard.press('Escape')
     await sleep(200)
 

@@ -10,8 +10,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { WebSocket } from 'ws'
 import * as XLSX from 'xlsx'
+import initSqlJs from 'sql.js'
 
 const EXE = path.resolve('release/win-unpacked/DBShell.exe')
 const PORT = Number(process.env.CDP_PORT || 9536)
@@ -128,6 +130,35 @@ async function main() {
     }
 
     // 打包版内部服务：转换接口与 SheetJS 是否真的可用
+    const sqliteFile = path.join(dataDir, 'packaged-convert.db')
+    const require = createRequire(import.meta.url)
+    const wasm = path.join(path.dirname(require.resolve('sql.js')), 'sql-wasm.wasm')
+    const SQL = await initSqlJs({ locateFile: () => wasm })
+    const seed = new SQL.Database()
+    seed.run(`CREATE TABLE exam_body_part (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      EXAM_BODYS_CODE TEXT NOT NULL,
+      EXAM_BODYS_NAME TEXT
+    )`)
+    fs.writeFileSync(sqliteFile, Buffer.from(seed.export()))
+    seed.close()
+    const created = await jsonFetch(`${base}/api/connections`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '打包转换测试',
+        driver: 'sqlite',
+        host: '',
+        port: 0,
+        user: '',
+        password: '',
+        database: '',
+        file: sqliteFile,
+      }),
+    })
+    check(created.status === 201 && Boolean(created.json?.connection?.id), '打包版能创建临时 SQLite 目标连接')
+    const connectionId = created.json?.connection?.id
     const workbook = buildWorkbook()
     const uploaded = await jsonFetch(`${base}/api/convert/uploads?fileName=${encodeURIComponent('病理部位.xlsx')}`, {
       method: 'POST',
@@ -149,9 +180,7 @@ async function main() {
     )
     const columns = (preview.json?.columns || []).map((column) => ({
       index: column.index,
-      name: column.name,
       type: 'auto',
-      include: column.hasHeader,
     }))
     const sql = await jsonFetch(`${base}/api/convert/run`, {
       method: 'POST',
@@ -161,15 +190,32 @@ async function main() {
         sheet: 'Sheet1',
         headerRow: 'auto',
         columns,
+        mapping: [
+          { target: 'id', mode: 'omit' },
+          { target: 'user_id', mode: 'fixed', value: '7' },
+          { target: 'EXAM_BODYS_CODE', mode: 'source', sourceIndex: 1 },
+          { target: 'EXAM_BODYS_NAME', mode: 'source', sourceIndex: 2 },
+        ],
+        target: { connectionId, database: 'main', schema: 'main', table: 'exam_body_part' },
         format: 'sql',
-        table: 'exam_body_part',
-        dialect: 'mysql',
         delivery: 'content',
       }),
     })
     check(
-      sql.status === 200 && String(sql.json?.content || '').includes("('048', '部位1')"),
-      '打包版服务能生成 SQL 插入语句',
+      sql.status === 200 &&
+        String(sql.json?.content || '').startsWith(
+          'INSERT INTO "main"."exam_body_part" ("user_id", "EXAM_BODYS_CODE", "EXAM_BODYS_NAME") VALUES (7, \'048\', \'部位1\')',
+        ),
+      '打包版服务能按目标表列映射生成 SQL 插入语句',
+    )
+    const executed = await jsonFetch(`${base}/api/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connectionId, database: 'main', sql: sql.json?.content || '', skipHistory: true }),
+    })
+    check(
+      executed.status === 200 && executed.json?.statements?.every((item) => item.status === 'ok'),
+      '打包版生成的 SQL 能直接执行进所选目标表',
     )
 
     // 页面：入口、弹窗、保存桥

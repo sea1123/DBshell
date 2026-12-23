@@ -6,7 +6,7 @@ import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
 import { runStatementsInTransaction } from '../sql/transaction.js'
 import { badRequest, buildInsertColumns, buildWhere, requireKey, sameValue } from '../sql/row-edit.js'
-import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
+import { alterTableSql, copyTableSql, createTableSql } from '../ddl.js'
 import { CAPABILITY, moduleInstall, networkForm } from './meta.js'
 
 /**
@@ -32,11 +32,18 @@ export const meta = {
   defaultPort: 5236,
   defaultUser: 'SYSDBA',
   quote: '"',
+  /** 达梦没有「数据库」层级，listDatabases 返回的是用户 / 模式 */
+  databaseNoun: '模式',
   form: networkForm({
     databaseLabel: '模式（可选）',
     databasePlaceholder: '留空则用登录用户同名模式',
   }),
-  capabilities: [CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX, CAPABILITY.DIAGNOSE, CAPABILITY.ROLLBACK, CAPABILITY.USERS, CAPABILITY.EXPORT],
+  capabilities: [
+    CAPABILITY.QUERY, CAPABILITY.BROWSE, CAPABILITY.EDIT, CAPABILITY.DDL, CAPABILITY.INDEX,
+    CAPABILITY.DIAGNOSE, CAPABILITY.ROLLBACK, CAPABILITY.USERS, CAPABILITY.EXPORT,
+    // 达梦的模式可以单独 CREATE SCHEMA / DROP SCHEMA（不需要先建同名用户）
+    CAPABILITY.CREATE_DATABASE, CAPABILITY.DROP_DATABASE,
+  ],
   install: {
     ...moduleInstall(
       'dmdb',
@@ -171,9 +178,19 @@ function quoteIdent(name) {
   return `"${String(name).replace(/"/g, '""')}"`
 }
 
-function ownerOf(conn, database) {
-  return String(database || conn.user || '').trim().toUpperCase()
+/** 达梦的用户密码和 Oracle 一样不是字符串字面量，必须按 quoted identifier 语法写在双引号中 */
+function quotePassword(password) {
+  return quoteIdent(password)
 }
+
+function ownerOf(conn, database) {
+  const schema = String(database || '').trim()
+  // 模式名保留大小写：达梦默认大小写敏感，test / TEST 可能是两个不同的模式
+  if (schema) return schema
+  return String(conn.user || '').trim().toUpperCase()
+}
+
+const SYSTEM_SCHEMAS = new Set(['SYS', 'SYSDBA', 'SYSSSO', 'SYSAUDITOR', 'SYSJOB', 'CTISYS', 'SYSTEM'])
 
 function leadingKeyword(sql) {
   const text = String(sql || '')
@@ -260,17 +277,60 @@ async function listDatabases(conn) {
   const pool = await getPool(conn)
   const connection = await pool.getConnection()
   try {
-    const rows = await objectQuery(connection, 'SELECT username FROM all_users ORDER BY username')
-    const system = new Set([
-      'SYS', 'SYSDBA', 'SYSSSO', 'SYSAUDITOR', 'SYSJOB', 'CTISYS', 'SYSTEM',
-    ])
-    return rows.map((row) => ({
-      name: String(row.USERNAME),
-      system: system.has(String(row.USERNAME).toUpperCase()),
+    // 达梦的「第二层」是模式（schema），不是用户：一个用户可以有多个模式，也有用户之外的模式
+    // （例如 SYSDBA 下的 test / SALES / PERSON）。模式对象在 ALL_OBJECTS 里 OBJECT_TYPE='SCH'，
+    // 名字按原始大小写返回，不能再 toUpperCase。
+    let names = []
+    try {
+      const rows = await objectQuery(
+        connection,
+        `SELECT object_name FROM all_objects WHERE object_type = 'SCH' ORDER BY object_name`,
+      )
+      names = rows.map((row) => String(row.OBJECT_NAME || '')).filter(Boolean)
+    } catch {
+      names = []
+    }
+    if (!names.length) {
+      // 权限不足时的兜底：至少列出用户（旧行为）
+      const rows = await objectQuery(connection, 'SELECT username FROM all_users ORDER BY username')
+      names = rows.map((row) => String(row.USERNAME || '')).filter(Boolean)
+    }
+    return names.map((name) => ({
+      name,
+      system: SYSTEM_SCHEMAS.has(name.toUpperCase()),
     }))
   } finally {
     await connection.close()
   }
+}
+
+/** 新建模式：CREATE SCHEMA ... AUTHORIZATION <已有用户>，默认所属用户是当前登录用户 */
+async function createDatabase(conn, { name, owner } = {}) {
+  const schema = String(name || '').trim()
+  if (!schema) throw badRequest('模式名不能为空')
+  if (schema.length > 128) throw badRequest('模式名不能超过 128 个字符')
+  const schemaOwner = String(owner || conn.user || '').trim()
+  if (!schemaOwner) throw badRequest('所属用户不能为空')
+  const sql = `CREATE SCHEMA ${quoteIdent(schema)} AUTHORIZATION ${quoteIdent(schemaOwner)}`
+  await withClient(conn, null, async (client) => {
+    await client.execute(sql, {})
+  })
+  clearCaches()
+  return { sql }
+}
+
+/** 删除模式：CASCADE 连同模式里的对象一起删；系统模式禁止删除，前端要求输入完整模式名确认 */
+async function dropDatabase(conn, { name, confirmName } = {}) {
+  const schema = String(name || '').trim()
+  if (!schema) throw badRequest('模式名不能为空')
+  if (SYSTEM_SCHEMAS.has(schema.toUpperCase())) throw badRequest(`不允许删除系统模式：${schema}`)
+  if (String(confirmName ?? '') !== schema) throw badRequest('删除模式需要二次确认：请输入完整模式名')
+  const sql = `DROP SCHEMA ${quoteIdent(schema)} CASCADE`
+  await withClient(conn, null, async (client) => {
+    await client.execute(sql, {})
+  })
+  clearCaches()
+  return { sql }
 }
 
 /* ---------------- 表 / 列 ---------------- */
@@ -343,9 +403,8 @@ async function listColumns(conn, database, schema, table) {
 
 /** 列信息（listColumns 与 edit 上下文共用，直接收会话） */
 async function fetchColumns(connection, owner, table) {
-  const rows = await objectQuery(
-    connection,
-    `SELECT c.column_name, c.data_type, c.data_length, c.data_precision, c.data_scale,
+  const binds = { p_owner: owner, p_table: String(table) }
+  const columnSql = (commentView) => `SELECT c.column_name, c.data_type, c.data_length, c.data_precision, c.data_scale,
             c.nullable, c.data_default, cc.comments,
             CASE WHEN EXISTS (
               SELECT 1
@@ -358,12 +417,20 @@ async function fetchColumns(connection, owner, table) {
                  AND cols.column_name = c.column_name
             ) THEN 'PRI' ELSE '' END AS column_key
        FROM all_tab_columns c
-       LEFT JOIN all_col_comments cc
+       LEFT JOIN ${commentView} cc
          ON cc.owner = c.owner AND cc.table_name = c.table_name AND cc.column_name = c.column_name
       WHERE c.owner = :p_owner AND c.table_name = :p_table
-      ORDER BY c.column_id`,
-    { p_owner: owner, p_table: String(table) },
-  )
+      ORDER BY c.column_id`
+  /*
+   * 达梦的 ALL_COL_COMMENTS 在 SYSDBA 连接下会把 OWNER 错记成 SYSDBA（真库已复现），
+   * 按 owner 关联就查不到列注释；DBA_COL_COMMENTS 的 OWNER 是正确的，权限不足时再回退 ALL。
+   */
+  let rows
+  try {
+    rows = await objectQuery(connection, columnSql('dba_col_comments'), binds)
+  } catch {
+    rows = await objectQuery(connection, columnSql('all_col_comments'), binds)
+  }
   return rows.map((row) => ({
     name: String(row.COLUMN_NAME),
     dataType: formatDmType(row),
@@ -497,25 +564,33 @@ async function searchObjects(conn, database, keyword, limit = 200) {
   const owner = ownerOf(conn, database)
   try {
     const like = `%${keyword}%`
-    const rows = await objectQuery(
-      connection,
-      `SELECT 'table' AS kind, t.owner, t.table_name, NULL AS column_name, tc.comments AS sub
+    const bind = { p_owner: owner, p_like: like }
+    // 列注释和表结构页一样：DBA_COL_COMMENTS 的 owner 才正确，权限不足再回退 ALL
+    const searchSql = (commentView) => `SELECT 'table' AS kind, t.owner, t.table_name, NULL AS column_name,
+              tc.comments AS comments, NULL AS data_type
          FROM all_tables t
          LEFT JOIN all_tab_comments tc
            ON tc.owner = t.owner AND tc.table_name = t.table_name
         WHERE t.owner = :p_owner AND (t.table_name LIKE :p_like OR tc.comments LIKE :p_like)
         UNION ALL
-       SELECT 'column', c.owner, c.table_name, c.column_name, c.data_type
+       SELECT 'column', c.owner, c.table_name, c.column_name, cc.comments, c.data_type
          FROM all_tab_columns c
-        WHERE c.owner = :p_owner AND c.column_name LIKE :p_like`,
-      { p_owner: owner, p_like: like },
-    )
+         LEFT JOIN ${commentView} cc
+           ON cc.owner = c.owner AND cc.table_name = c.table_name AND cc.column_name = c.column_name
+        WHERE c.owner = :p_owner AND (c.column_name LIKE :p_like OR cc.comments LIKE :p_like)`
+    let rows
+    try {
+      rows = await objectQuery(connection, searchSql('dba_col_comments'), bind)
+    } catch {
+      rows = await objectQuery(connection, searchSql('all_col_comments'), bind)
+    }
     return rows.slice(0, Math.min(Math.max(Number(limit) || 200, 1), 500)).map((row) => ({
       kind: String(row.KIND),
       schema: String(row.OWNER),
       table: String(row.TABLE_NAME),
       column: row.COLUMN_NAME == null ? undefined : String(row.COLUMN_NAME),
-      sub: row.SUB == null ? undefined : String(row.SUB),
+      comment: row.COMMENTS ? String(row.COMMENTS) : undefined,
+      sub: row.DATA_TYPE == null ? undefined : String(row.DATA_TYPE),
     }))
   } finally {
     await connection.close()
@@ -667,14 +742,42 @@ function inferValueType(rows, name) {
 
 async function runStatement(client, sql, { rowLimit = 0, target, database } = {}) {
   try {
-    const result = await client.execute(sql, {}, { maxRows: rowLimit > 0 ? rowLimit : 0 })
+    // 不传 extendedMetaData 时 dmdb 的 metaData 只有列名（没有 dbTypeName），
+    // 空结果集没有行可推断类型，表头就会显示 UNKNOWN。
+    const result = await client.execute(sql, {}, {
+      maxRows: rowLimit > 0 ? rowLimit : 0,
+      extendedMetaData: true,
+    })
     const metaData = result.metaData || []
     if (metaData.length > 0) {
       const rawRows = result.rows || []
-      const columns = metaData.map((meta) => ({
-        name: String(meta.name),
-        type: meta.dbTypeName ? String(meta.dbTypeName).toUpperCase() : inferValueType(rawRows, meta.name),
-      }))
+      /*
+       * 表 / 视图数据页会带 target：用表结构元数据把结果列的类型（含长度 / 精度）和注释补全，
+       * 空表、视图、无主键只读表也能在表头显示列类型和注释。任意 SQL 没有 target，退回到
+       * extendedMetaData 的类型名。
+       */
+      let targetColumns = null
+      const targetOwner = String(target?.schema || database || '').trim()
+      if (target?.table && targetOwner && client.connection) {
+        try {
+          targetColumns = await fetchColumns(client.connection, targetOwner, target.table)
+        } catch {
+          targetColumns = null
+        }
+      }
+      const preciseByName = new Map((targetColumns || []).map((column) => [column.name, column]))
+      const columns = metaData.map((meta) => {
+        const name = String(meta.name)
+        const precise = preciseByName.get(name)
+        const type = precise?.dataType
+          ? String(precise.dataType).toUpperCase()
+          : meta.dbTypeName
+            ? String(meta.dbTypeName).toUpperCase()
+            : inferValueType(rawRows, name)
+        const column = { name, type }
+        if (precise?.comment) column.comment = String(precise.comment)
+        return column
+      })
       const rows = rawRows.map((row) =>
         columns.map((column) => toJsonValue(row?.[column.name])),
       )
@@ -684,7 +787,7 @@ async function runStatement(client, sql, { rowLimit = 0, target, database } = {}
         columns,
         rows,
         rowCount: rows.length,
-        edit: await safeEditContext(client, database, target),
+        edit: await safeEditContext(client, database, target, targetColumns),
       }
     }
     return {
@@ -772,10 +875,10 @@ async function primaryKeyColumns(connection, owner, table) {
  * 结果集的编辑上下文：表标签页预览 SELECT 时调用。
  * 只对基础表返回——视图不当作可编辑对象。
  */
-async function resolveEditContext(connection, owner, table) {
+async function resolveEditContext(connection, owner, table, preloadedColumns = null) {
   if ((await tableKind(connection, owner, table)) !== 'table') return null
   const primaryKey = await primaryKeyColumns(connection, owner, table)
-  const columns = await fetchColumns(connection, owner, table)
+  const columns = preloadedColumns || await fetchColumns(connection, owner, table)
   return {
     schema: owner,
     table,
@@ -792,12 +895,12 @@ async function resolveEditContext(connection, owner, table) {
 }
 
 /** 给 runStatement 用：拿不到（或不是基础表）就当作不可编辑，别拖垮查询 */
-async function safeEditContext(client, database, target) {
+async function safeEditContext(client, database, target, preloadedColumns = null) {
   if (!target || !target.table || !client?.connection) return null
   try {
-    const owner = String(target.schema || database || '').trim().toUpperCase()
+    const owner = String(target.schema || database || '').trim()
     if (!owner) return null
-    return await resolveEditContext(client.connection, owner, target.table)
+    return await resolveEditContext(client.connection, owner, target.table, preloadedColumns)
   } catch {
     return null
   }
@@ -1159,6 +1262,8 @@ export function createDriver() {
     test,
     serverVersion,
     listDatabases,
+    createDatabase,
+    dropDatabase,
     listTables,
     listColumns,
     describeTable,
@@ -1240,7 +1345,7 @@ async function slowQueries(conn, database) {
   return withClient(conn, database, async (client) => {
     try {
       const raw = String(database || '').trim()
-      const wanted = raw ? ownerOf(conn, raw) : ''
+      const wanted = raw ? ownerOf(conn, raw).toUpperCase() : ''
       const schemaBySession = new Map()
       try {
         const sessionResult = await client.execute('SELECT SESS_ID, CURR_SCH FROM V$SESSIONS', {})
@@ -1358,7 +1463,7 @@ async function locks(conn, database) {
     }
 
     const raw = String(database || '').trim()
-    const wanted = raw ? ownerOf(conn, raw) : ''
+    const wanted = raw ? ownerOf(conn, raw).toUpperCase() : ''
     if (wanted) {
       const visible = new Set(
         sessions.filter((session) => String(session.database || '').toUpperCase() === wanted).map((session) => session.id),
@@ -1502,11 +1607,11 @@ function buildUserSql(payload) {
 
   if (mode === 'create') {
     if (!password) throw badRequest('新建用户必须设置密码')
-    statements.push(`CREATE USER ${ref} IDENTIFIED BY ${quoteString(password)}`)
+    statements.push(`CREATE USER ${ref} IDENTIFIED BY ${quotePassword(password)}`)
   } else {
     const source = String(originalName || target).trim()
     if (source && source !== target) throw badRequest('达梦不支持重命名用户，请删除后重建')
-    if (password) statements.push(`ALTER USER ${ref} IDENTIFIED BY ${quoteString(password)}`)
+    if (password) statements.push(`ALTER USER ${ref} IDENTIFIED BY ${quotePassword(password)}`)
     statements.push(`ALTER USER ${ref} ACCOUNT ${locked ? 'LOCK' : 'UNLOCK'}`)
   }
 

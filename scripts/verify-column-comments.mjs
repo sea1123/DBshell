@@ -32,9 +32,9 @@ function findBrowser() {
 async function openTable(page, db, table) {
   // 每次重新加载，避免树展开状态互相干扰
   await page.goto(BASE, { waitUntil: 'networkidle2' })
-  await page.waitForFunction(() => document.querySelectorAll('.tree-row').length > 0, { timeout: 25000 })
+  await page.waitForSelector('.conn-row', { timeout: 25000 })
   if (!(await page.$('.tree-row[data-node="db"]'))) {
-    await page.click('.tree-row[data-node="conn"]')
+    await page.click('.conn-row')
     await sleep(1200)
   }
   await page.waitForSelector('.tree-row[data-node="db"]', { timeout: 25000 })

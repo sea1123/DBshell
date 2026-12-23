@@ -93,15 +93,23 @@ async function main() {
       headerRow: 'auto',
       columns: preview.columns.map((column) => ({
         index: column.index,
-        name: column.name,
         type: 'auto',
-        include: column.hasHeader,
       })),
+      mapping: [
+        { target: 'user_id', mode: 'fixed', value: '7' },
+        { target: 'code', mode: 'source', sourceIndex: 1 },
+        { target: 'name', mode: 'source', sourceIndex: 2 },
+      ],
+      targetColumns: [
+        { name: 'user_id', dataType: 'int', nullable: false, default: null },
+        { name: 'code', dataType: 'varchar(20)', nullable: false, default: null },
+        { name: 'name', dataType: 'varchar(50)', nullable: false, default: null },
+      ],
       format: 'sql',
       table: 'compat',
       dialect: 'mysql',
     })
-    assert.ok(sql.content.includes("('048', '涎腺')"))
+    assert.ok(sql.content.includes("(7, '048', '涎腺')"))
   }
   console.log('   ✓ 导入文件转换（xlsx / xls → SQL）在 Node 16 下可用')
 

@@ -13,6 +13,7 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
 import { sql, MySQL, MariaSQL, PostgreSQL, MSSQL, PLSQL, SQLite, keywordCompletionSource, schemaCompletionSource } from '@codemirror/lang-sql'
 import type { SQLNamespace } from '@codemirror/lang-sql'
 import type { DriverId } from '../types'
+import { statementRangeAt } from '../sql-statements'
 
 interface Props {
   value: string
@@ -56,6 +57,23 @@ export function SqlEditor({ value, driver, schema, placeholderText, onChange, on
                 ? MariaSQL
                 : MySQL
     const completionCache = schemaSourceRef.current
+    /** 把当前选区写回 DOM，方便自动化测试和排查；不影响编辑器行为 */
+    const syncSelectionMeta = (view: EditorView) => {
+      const host = hostRef.current
+      if (!host) return
+      const { from, to, empty } = view.state.selection.main
+      host.dataset.selectionFrom = String(from)
+      host.dataset.selectionTo = String(to)
+      host.dataset.selectionEmpty = empty ? 'true' : 'false'
+      host.dataset.selectionText = empty ? '' : view.state.sliceDoc(from, to).slice(0, 4000)
+    }
+    /** 鼠标点进一条语句时默认选中整条；再点一次同一语句则回到普通光标，方便编辑 */
+    let priorSelection: { from: number; to: number } | null = null
+    /** 当前要执行的 SQL：有选区就执行选区，否则执行整段（和原来的行为一致） */
+    const runCurrent = (currentView: EditorView) => {
+      const { from, to, empty } = currentView.state.selection.main
+      onRunRef.current(empty ? currentView.state.doc.toString() : currentView.state.sliceDoc(from, to))
+    }
 
     const dynamicSchemaSource = (context: any) => {
       const current = schemaRef.current
@@ -85,15 +103,34 @@ export function SqlEditor({ value, driver, schema, placeholderText, onChange, on
         sql({ dialect, upperCaseKeywords: true }),
         autocompletion({ override: [dynamicSchemaSource, keywordCompletionSource(dialect, true)], activateOnTyping: true }),
         EditorView.lineWrapping,
-        placeholder(placeholderText || '在这里输入 SQL，Ctrl+Enter 执行（选中一段则只执行选中部分）'),
+        placeholder(placeholderText || '在这里输入 SQL，Ctrl+Enter 执行（鼠标点进一条语句会选中整条，只执行这条）'),
+        EditorView.domEventHandlers({
+          mousedown(event, view) {
+            if (event.button !== 0) return false
+            const { from, to } = view.state.selection.main
+            priorSelection = { from, to }
+            return false
+          },
+          mouseup(event, view) {
+            if (event.button !== 0 || event.detail > 1) return false
+            const selection = view.state.selection.main
+            // 拖选出一段文字时保持用户的选择
+            if (!selection.empty) return false
+            const range = statementRangeAt(view.state.doc.toString(), selection.head, driver)
+            if (!range) return false
+            const alreadySelected =
+              priorSelection && priorSelection.from === range.from && priorSelection.to === range.to
+            // 第二次点进同一条已经选中的语句：保留普通光标，允许编辑
+            if (alreadySelected) return false
+            view.dispatch({ selection: { anchor: range.from, head: range.to } })
+            return false
+          },
+        }),
         keymap.of([
           {
             key: 'Mod-Enter',
             run: (view) => {
-              // 有选区就只执行选区（一行或多行都行），否则执行整段
-              const { from, to, empty } = view.state.selection.main
-              const text = empty ? view.state.doc.toString() : view.state.sliceDoc(from, to)
-              onRunRef.current(text)
+              runCurrent(view)
               return true
             },
           },
@@ -110,6 +147,7 @@ export function SqlEditor({ value, driver, schema, placeholderText, onChange, on
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) onChangeRef.current(update.state.doc.toString())
+          syncSelectionMeta(update.view)
         }),
         EditorView.theme({
           '&': { height: '100%' },
@@ -121,14 +159,11 @@ export function SqlEditor({ value, driver, schema, placeholderText, onChange, on
 
     const view = new EditorView({ state, parent: hostRef.current! })
     viewRef.current = view
+    syncSelectionMeta(view)
 
     // 让工具栏的「运行」按钮走和 Ctrl+Enter 完全相同的取文本逻辑
     if (runHandleRef) {
-      runHandleRef.current = () => {
-        const { from, to, empty } = view.state.selection.main
-        const text = empty ? view.state.doc.toString() : view.state.sliceDoc(from, to)
-        onRunRef.current(text)
-      }
+      runHandleRef.current = () => runCurrent(view)
     }
     if (selectionRef) {
       selectionRef.current = () => {

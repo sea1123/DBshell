@@ -165,6 +165,86 @@ async function main() {
     const csv = await (await fetch(`${BASE}/api/export/jobs/${tableJob.id}/download`)).text()
     check(csv.includes('id,name') && csv.includes('1,a'), '下载的 CSV 内容正确')
 
+    // 指定导出列：只导出所选列
+    const columnJob = await waitJob(
+      (
+        await api('/api/export/jobs', 'POST', {
+          kind: 'table',
+          connectionId: conn.id,
+          database: 'main',
+          table: 't_one',
+          format: 'csv',
+          columns: ['name'],
+          estimatedRows: 3,
+        })
+      ).json,
+    )
+    const columnCsv = await (await fetch(`${BASE}/api/export/jobs/${columnJob.id}/download`)).text()
+    check(
+      columnJob?.status === 'done' &&
+        columnJob?.rows === 3 &&
+        columnCsv.trim().split(/\r?\n/).join('|') === 'name|a|b|c',
+      '单表导出可指定列：CSV 只包含所选列',
+    )
+
+    const columnSqlJob = await waitJob(
+      (
+        await api('/api/export/jobs', 'POST', {
+          kind: 'table',
+          connectionId: conn.id,
+          database: 'main',
+          schema: 'main',
+          table: 't_one',
+          format: 'sql',
+          contentMode: 'all',
+          columns: ['name'],
+        })
+      ).json,
+    )
+    const columnSql = await (await fetch(`${BASE}/api/export/jobs/${columnSqlJob.id}/download`)).text()
+    check(
+      columnSqlJob?.status === 'done' &&
+        columnSql.includes('CREATE TABLE "t_one"') &&
+        columnSql.includes('INSERT INTO "t_one" ("name") VALUES') &&
+        !/INSERT INTO "t_one" \("id"/.test(columnSql),
+      '单表 SQL 导出指定列：表结构仍完整，INSERT 只包含所选列',
+    )
+
+    const invalidColumns = await api('/api/export/jobs', 'POST', {
+      kind: 'table',
+      connectionId: conn.id,
+      database: 'main',
+      table: 't_one',
+      format: 'csv',
+      columns: ['no_such_column'],
+    })
+    check(
+      invalidColumns.status === 400 && /没有这些列/.test(invalidColumns.json?.error?.message || ''),
+      '指定不存在的导出列返回 400',
+    )
+    const emptyColumns = await api('/api/export/jobs', 'POST', {
+      kind: 'table',
+      connectionId: conn.id,
+      database: 'main',
+      table: 't_one',
+      format: 'csv',
+      columns: [],
+    })
+    check(
+      emptyColumns.status === 400 && /至少选择一列/.test(emptyColumns.json?.error?.message || ''),
+      '清空导出列返回 400',
+    )
+    const directCsv = await fetch(
+      `${BASE}/api/export?connectionId=${conn.id}&database=main&schema=main&table=t_one&format=csv&columns=${encodeURIComponent(
+        JSON.stringify(['name']),
+      )}`,
+    )
+    const directCsvText = await directCsv.text()
+    check(
+      directCsv.status === 200 && directCsvText.trim().split(/\r?\n/).join('|') === 'name|a|b|c',
+      '旧的单表导出接口也支持指定列',
+    )
+
     let badJob = (
       await api('/api/export/jobs', 'POST', {
         kind: 'table',

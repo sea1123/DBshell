@@ -35,8 +35,12 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
   const toast = useToast()
   const isDrop = mode === 'drop'
   const isMysqlFamily = ['mysql', 'mariadb', 'tidb'].includes(conn.driver)
+  const isDameng = conn.driver === 'dameng'
+  /** 达梦的 database 层级是模式（schema） */
+  const objectNoun = isDameng ? '模式' : '数据库'
 
   const [name, setName] = useState('')
+  const [owner, setOwner] = useState(conn.user || '')
   const [charset, setCharset] = useState('utf8mb4')
   const [collation, setCollation] = useState('')
   const [confirmText, setConfirmText] = useState('')
@@ -70,21 +74,22 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
     try {
       if (isDrop) {
         const result = await api.dropDatabase({ connectionId: conn.id, database: database!, confirmName: confirmText })
-        toast.ok(`已删除数据库 ${result.database}`)
+        toast.ok(`已删除${objectNoun} ${result.database}`)
       } else {
         const trimmed = name.trim()
         if (!trimmed) {
-          setError('请填写数据库名')
+          setError(`请填写${isDameng ? '模式名' : '数据库名'}`)
           setBusy(false)
           return
         }
         const result = await api.createDatabase({
           connectionId: conn.id,
           name: trimmed,
-          charset: charset || undefined,
-          collation: collation.trim() || undefined,
+          ...(isDameng
+            ? { owner: owner.trim() || undefined }
+            : { charset: charset || undefined, collation: collation.trim() || undefined }),
         })
-        toast.ok(`已创建数据库 ${result.database}`)
+        toast.ok(`已创建${objectNoun} ${result.database}`)
       }
       onDone()
       onClose()
@@ -118,7 +123,7 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
   if (isDrop) {
     return (
       <Modal
-        title="删除数据库"
+        title={`删除${objectNoun}`}
         subtitle={database}
         onClose={onClose}
         width={520}
@@ -137,12 +142,12 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
       >
         <div className="notice-bar danger" style={{ marginBottom: 12, borderRadius: 7, border: '1px solid #f2cbc7' }}>
           <Icon name="warning" size={13} />
-          <span>数据库里的所有表、视图、函数、触发器都会一起删除，且<strong>不可恢复</strong>。</span>
+          <span>{objectNoun}里的所有表、视图、函数、触发器都会一起删除，且<strong>不可恢复</strong>。</span>
         </div>
         <div className="form-grid">
           <div className="field span-2">
             <label>
-              请输入库名 <code>{database}</code> 以确认
+              请输入{isDameng ? '模式名' : '库名'} <code>{database}</code> 以确认
             </label>
             <input
               className="input"
@@ -158,6 +163,11 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
             PostgreSQL 不能删除当前连接所在的库；如果刚删的表还在别的会话里被占用，可能提示「有活动连接」。
           </div>
         ) : null}
+        {isDameng ? (
+          <div className="designer-hint" style={{ marginTop: 10 }}>
+            将执行 DROP SCHEMA "{database}" CASCADE；SYS / SYSDBA 等系统模式不允许删除。
+          </div>
+        ) : null}
         {error ? (
           <div className="test-result err" style={{ marginTop: 10 }}>
             <Icon name="warning" size={14} />
@@ -170,7 +180,7 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
 
   return (
     <Modal
-      title="新建数据库"
+      title={`新建${objectNoun}`}
       subtitle={conn.name}
       onClose={onClose}
       width={520}
@@ -189,18 +199,30 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
     >
       <div className="form-grid">
         <div className="field span-2">
-          <label>数据库名</label>
+          <label>{isDameng ? '模式名' : '数据库名'}</label>
           <input
             className="input"
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="例如 shop_prod"
+            placeholder={isDameng ? '例如 test' : '例如 shop_prod'}
             autoFocus
             onKeyDown={(event) => {
               if (event.key === 'Enter' && canSubmit && !busy) void submit()
             }}
           />
         </div>
+
+        {isDameng ? (
+          <div className="field span-2">
+            <label>所属用户（默认当前登录用户）</label>
+            <input
+              className="input"
+              value={owner}
+              onChange={(event) => setOwner(event.target.value)}
+              placeholder={conn.user || 'SYSDBA'}
+            />
+          </div>
+        ) : null}
 
         {isMysqlFamily ? (
           <>
@@ -240,7 +262,7 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
               </select>
             </div>
           </>
-        ) : (
+        ) : isDameng ? null : (
           <>
             <div className="field">
               <label>编码（可空）</label>
@@ -267,6 +289,8 @@ export function DatabaseDialog({ mode, conn, database, onClose, onDone }: Props)
       <div className="designer-hint" style={{ marginTop: 12 }}>
         {isMysqlFamily
           ? `将执行：CREATE DATABASE \`name\` DEFAULT CHARACTER SET ${charset}${collation ? ` COLLATE ${collation}` : ''}`
+          : isDameng
+            ? `将执行：CREATE SCHEMA "${name.trim() || 'name'}" AUTHORIZATION "${owner.trim() || conn.user || 'SYSDBA'}"`
           : '将执行：CREATE DATABASE "name"（留空则用服务器默认编码）'}
       </div>
 

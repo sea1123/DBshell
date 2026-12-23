@@ -21,6 +21,8 @@ export const meta = {
   defaultPort: 1521,
   defaultUser: 'system',
   quote: '"',
+  /** Oracle 没有 MySQL 那种「数据库」层级，listDatabases 返回的是用户 / 模式 */
+  databaseNoun: '模式',
   form: networkForm({
     databaseLabel: '服务名 / SID',
     databasePlaceholder: '例如 ORCLPDB1，留空按 ORCL',
@@ -312,7 +314,7 @@ async function fetchColumns(connection, owner, table) {
   const rows = await query(
     connection,
     `SELECT c.column_name, c.data_type, c.data_length, c.data_precision, c.data_scale,
-            c.nullable, c.data_default, cc.comments,
+            c.nullable, c.data_default, c.identity_column, vc.virtual_column, cc.comments,
             CASE WHEN EXISTS (
               SELECT 1
                 FROM all_constraints cons
@@ -324,21 +326,33 @@ async function fetchColumns(connection, owner, table) {
                  AND cols.column_name = c.column_name
             ) THEN 'PRI' ELSE '' END AS column_key
        FROM all_tab_columns c
+       LEFT JOIN all_tab_cols vc
+         ON vc.owner = c.owner AND vc.table_name = c.table_name AND vc.column_name = c.column_name
+        AND vc.hidden_column = 'NO'
        LEFT JOIN all_col_comments cc
          ON cc.owner = c.owner AND cc.table_name = c.table_name AND cc.column_name = c.column_name
       WHERE c.owner = :p_owner AND c.table_name = :p_table
       ORDER BY c.column_id`,
     { p_owner: owner, p_table: String(table) },
   )
-  return rows.map((row) => ({
-    name: String(row.COLUMN_NAME),
-    dataType: formatOracleType(row),
-    nullable: String(row.NULLABLE) === 'Y',
-    default: row.DATA_DEFAULT == null ? null : String(row.DATA_DEFAULT).trim(),
-    key: row.COLUMN_KEY ? String(row.COLUMN_KEY) : undefined,
-    comment: row.COMMENTS ? String(row.COMMENTS) : undefined,
-    maxLength: undefined,
-  }))
+  return rows.map((row) => {
+    const extra =
+      String(row.IDENTITY_COLUMN || '').toUpperCase() === 'YES'
+        ? 'identity'
+        : String(row.VIRTUAL_COLUMN || '').toUpperCase() === 'YES'
+          ? 'generated'
+          : undefined
+    return {
+      name: String(row.COLUMN_NAME),
+      dataType: formatOracleType(row),
+      nullable: String(row.NULLABLE) === 'Y',
+      default: row.DATA_DEFAULT == null ? null : String(row.DATA_DEFAULT).trim(),
+      key: row.COLUMN_KEY ? String(row.COLUMN_KEY) : undefined,
+      extra,
+      comment: row.COMMENTS ? String(row.COMMENTS) : undefined,
+      maxLength: undefined,
+    }
+  })
 }
 
 async function listIndexes(connection, owner, table) {

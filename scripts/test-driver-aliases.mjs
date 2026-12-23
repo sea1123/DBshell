@@ -49,12 +49,33 @@ check('TiDB：4000 / root / 反引号', () => {
 check('MySQL 自身标签不再带 MariaDB', () => {
   assert.equal(getDriverMeta('mysql').label, 'MySQL')
 })
-check('别名都带 MySQL 的全套能力', () => {
+check('MariaDB 带 MySQL 的全套能力，TiDB 不带用户管理', () => {
   const base = new Set(getDriverMeta('mysql').capabilities)
-  for (const id of ['mariadb', 'tidb']) {
+  const mariadb = new Set(getDriverMeta('mariadb').capabilities)
+  assert.deepEqual([...base].sort(), [...mariadb].sort())
+  assert.ok(mariadb.has('binlog'))
+  const tidb = new Set(getDriverMeta('tidb').capabilities)
+  assert.deepEqual([...base].filter((item) => item !== 'users').sort(), [...tidb].sort())
+  assert.ok(tidb.has('binlog'))
+  assert.ok(!tidb.has('users'))
+})
+check('MySQL 系 / PostgreSQL / 达梦声明新建、删除（达梦对应模式）', () => {
+  for (const id of ['mysql', 'mariadb', 'tidb', 'postgres', 'dameng']) {
     const caps = new Set(getDriverMeta(id).capabilities)
-    assert.deepEqual([...base].sort(), [...caps].sort())
-    assert.ok(caps.has('binlog'))
+    assert.ok(caps.has('createDatabase'), `${id} createDatabase`)
+    assert.ok(caps.has('dropDatabase'), `${id} dropDatabase`)
+  }
+  for (const id of ['mssql', 'oracle', 'sqlite']) {
+    const caps = new Set(getDriverMeta(id).capabilities)
+    assert.ok(!caps.has('createDatabase'), `${id} 不应有 createDatabase`)
+    assert.ok(!caps.has('dropDatabase'), `${id} 不应有 dropDatabase`)
+  }
+})
+check('Oracle / 达梦的库节点称呼是「模式」', () => {
+  assert.equal(getDriverMeta('oracle').databaseNoun, '模式')
+  assert.equal(getDriverMeta('dameng').databaseNoun, '模式')
+  for (const id of ['mysql', 'mariadb', 'tidb', 'postgres', 'mssql', 'sqlite']) {
+    assert.notEqual(getDriverMeta(id).databaseNoun, '模式', `${id} 不应把数据库叫模式`)
   }
 })
 check('/api/meta 形态：内置 7 个 installed=true，达梦待装', () => {

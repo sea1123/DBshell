@@ -11,6 +11,7 @@ import { Sidebar } from './components/Sidebar'
 import type { DbLoadState } from './components/Sidebar'
 import { SqlEditor } from './components/SqlEditor'
 import { ResultPane } from './components/ResultPane'
+import { TableFilterInput } from './components/TableFilterInput'
 import { StructurePanel } from './components/StructurePanel'
 import { IndexDesigner } from './components/IndexDesigner'
 import { TableDesigner } from './components/TableDesigner'
@@ -32,6 +33,7 @@ import { ExportDialog } from './components/ExportDialog'
 import { ImportDialog } from './components/ImportDialog'
 import { ConvertDialog } from './components/ConvertDialog'
 import { ConnectionDialog } from './components/ConnectionDialog'
+import { SaveQueryDialog, SavedQueriesDialog } from './components/SavedQueriesDialogs'
 import { Modal } from './components/Modal'
 import { Menu } from './components/Menu'
 import { Icon } from './components/Icon'
@@ -62,10 +64,15 @@ function clamp(value: number, min: number, max: number) {
  * Oracle 连接的 `database` 字段是「服务名 / SID」（FREEPDB1、ORCL），不是 schema；
  * 如果把它当 schema 传给驱动，执行 `ALTER SESSION SET CURRENT_SCHEMA = "FREEPDB1"`
  * 会报 ORA-01435（用户不存在）。所以 Oracle 默认用登录用户的同名 schema，
- * 驱动里的 ownerOf() 也是这个兜底规则；其他驱动仍用连接上配置的数据库。
+ * 驱动里的 ownerOf() 也是这个兜底规则；达梦的「模式（可选）」留空时同理用登录用户同名模式；
+ * 其他驱动仍用连接上配置的数据库。
  */
 function defaultDatabaseOf(conn: Connection): string {
   if (conn.driver === 'oracle') return String(conn.user || '').trim().toUpperCase()
+  // 达梦连接表单的「模式（可选）」留空时按登录用户同名模式，不要在模式列表里随便挑第一个
+  if (conn.driver === 'dameng') {
+    return String(conn.database || '').trim() || String(conn.user || '').trim().toUpperCase()
+  }
   return conn.database || ''
 }
 
@@ -195,6 +202,9 @@ export function App() {
   }, [])
 
   const [dialog, setDialog] = useState<{ mode: 'create' | 'edit'; conn?: Connection } | null>(null)
+  /** 保存查询弹窗：记住要保存的 SQL 和所属查询标签页 */
+  const [saveQueryTarget, setSaveQueryTarget] = useState<{ tabId: string; sql: string } | null>(null)
+  const [savedQueriesOpen, setSavedQueriesOpen] = useState(false)
   const [convertOpen, setConvertOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Connection | null>(null)
 
@@ -1438,24 +1448,29 @@ export function App() {
     [execute, updateTab],
   )
 
+  /** 过滤栏字段候选：来自当前表数据结果的列元数据（列名 / 类型 / 注释） */
+  const filterColumns = useMemo(() => {
+    if (!activeTab || activeTab.kind !== 'table') return []
+    const rowStatement = activeTab.response?.statements.find((statement) => statement.kind === 'rows')
+    if (!rowStatement) return []
+    const meta = rowStatement.columns ?? []
+    if (meta.length) {
+      return meta.map((column) => ({ name: column.name, type: column.type, comment: column.comment }))
+    }
+    return (rowStatement.edit?.columns ?? []).map((name) => ({ name }))
+  }, [activeTab])
+
   /** 数据页的过滤栏：在「数据 / 结构」这一行下面单独一行 */
   const tableFilterBar =
     activeTab?.kind === 'table' && (activeTab.view ?? 'data') === 'data' ? (
       <div className="table-filter-bar">
         <span className="table-filter-label">WHERE</span>
-        <input
-          className="table-filter-input"
+        <TableFilterInput
           value={activeTab.filter ?? ''}
-          spellCheck={false}
+          columns={filterColumns}
           placeholder="只填 WHERE 后面的条件，例如 id = 16112 或 name like '%abc%'；按 Enter 查询"
-          onChange={(event) => updateTab(activeTab.id, { filter: event.target.value, filterError: undefined })}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              applyTableFilter(activeTab)
-            }
-          }}
-          data-action="table-filter-input"
+          onChange={(value) => updateTab(activeTab.id, { filter: value, filterError: undefined })}
+          onRun={() => applyTableFilter(activeTab)}
         />
         <button
           className="btn sm primary"
@@ -1524,14 +1539,6 @@ export function App() {
         </button>
         <button
           className="btn sm"
-          disabled={!activeConnection && !treeSelection}
-          onClick={createQueryTab}
-        >
-          <Icon name="terminal" size={13} />
-          新建查询
-        </button>
-        <button
-          className="btn sm"
           data-action="open-convert"
           onClick={() => setConvertOpen(true)}
           title="把 Excel / CSV / JSON 转成 SQL、CSV、JSON 或 Excel；也可以直接导入已有表"
@@ -1586,6 +1593,15 @@ export function App() {
           <Icon name="lock" size={13} />
           诊断
         </button>
+        <button
+          className="btn sm"
+          disabled={!activeConnection && !treeSelection}
+          onClick={createQueryTab}
+          data-action="new-query"
+        >
+          <Icon name="terminal" size={13} />
+          新建查询
+        </button>
 
         <div className="topbar-spacer" />
 
@@ -1596,6 +1612,7 @@ export function App() {
 
       <div className="body">
         <Sidebar
+          drivers={drivers}
           width={sidebarWidth}
           connections={connections}
           loading={loadingConnections}
@@ -2010,6 +2027,33 @@ export function App() {
                   </button>
 
                   <button
+                    className="btn sm"
+                    onClick={() => {
+                      if (!String(activeTab.sql || '').trim()) {
+                        toast.err('请先写一条 SQL 再保存')
+                        return
+                      }
+                      setSaveQueryTarget({ tabId: activeTab.id, sql: activeTab.sql })
+                    }}
+                    disabled={!String(activeTab.sql || '').trim()}
+                    title="把当前 SQL 保存起来，以后可从「已保存查询」直接载入"
+                    data-action="save-query"
+                  >
+                    <Icon name="save" size={12} />
+                    保存查询
+                  </button>
+
+                  <button
+                    className="btn sm"
+                    onClick={() => setSavedQueriesOpen(true)}
+                    title="查看并选择已保存的查询，载入当前 SQL 编辑器"
+                    data-action="open-saved-queries"
+                  >
+                    <Icon name="code" size={12} />
+                    已保存查询
+                  </button>
+
+                  <button
                     className={`btn sm ghost-toggle ${activeTab.stopOnError ? 'off' : ''}`}
                     onClick={() => updateTab(activeTab.id, { stopOnError: !activeTab.stopOnError })}
                     title={
@@ -2141,6 +2185,33 @@ export function App() {
 
       {userManagerConn ? (
         <UserManager conn={userManagerConn} onClose={() => setUserManagerConn(null)} />
+      ) : null}
+
+      {saveQueryTarget ? (
+        <SaveQueryDialog
+          sql={saveQueryTarget.sql}
+          onClose={() => setSaveQueryTarget(null)}
+          onSaved={(query) => {
+            updateTab(saveQueryTarget.tabId, { title: query.name })
+            setSaveQueryTarget(null)
+            toast.ok(`已保存查询「${query.name}」`)
+          }}
+        />
+      ) : null}
+
+      {savedQueriesOpen ? (
+        <SavedQueriesDialog
+          onClose={() => setSavedQueriesOpen(false)}
+          onLoad={(query) => {
+            if (!activeTab || activeTab.kind !== 'query') {
+              toast.err('请先打开一个查询标签页')
+              return
+            }
+            updateTab(activeTab.id, { sql: query.sql, title: query.name, error: undefined })
+            setSavedQueriesOpen(false)
+            toast.ok(`已载入已保存查询「${query.name}」`)
+          }}
+        />
       ) : null}
 
       {settingsOpen ? <SettingsDialog onClose={() => setSettingsOpen(false)} /> : null}

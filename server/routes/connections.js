@@ -232,6 +232,7 @@ router.post('/connections/:id/databases', async (req, res) => {
     name,
     charset: body.charset ? String(body.charset) : '',
     collation: body.collation ? String(body.collation) : '',
+    owner: body.owner ? String(body.owner).trim() : '',
     ifNotExists: body.ifNotExists === true,
   })
   res.json({ ok: true, database: name, ...result })

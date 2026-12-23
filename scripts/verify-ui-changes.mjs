@@ -154,10 +154,17 @@ async function main() {
         firstTag: first?.tagName ?? '',
         firstText: (first?.textContent ?? '').trim(),
         hasHint: Boolean(bar?.querySelector('.topbar-hint')),
+        buttons: [...(bar?.querySelectorAll('button') ?? [])].map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim()),
       }
     })
     check(topbarInfo.brandCount === 0, '顶栏没有 DBShell 品牌块')
     check(topbarInfo.firstTag === 'BUTTON' && topbarInfo.firstText.includes('新建连接'), '顶栏第一个元素是「新建连接」按钮')
+    const diagnoseIndex = topbarInfo.buttons.findIndex((text) => text === '诊断')
+    const newQueryIndex = topbarInfo.buttons.findIndex((text) => text === '新建查询')
+    check(
+      diagnoseIndex >= 0 && newQueryIndex === diagnoseIndex + 1,
+      `「新建查询」在「诊断」后面（顶栏按钮：${topbarInfo.buttons.join(' / ')}）`,
+    )
 
     /* ---------- 欢迎页图标 & 空状态居中 ---------- */
     const welcome = await page.evaluate(() => {
@@ -181,9 +188,9 @@ async function main() {
 
     /* ---------- 连接 / 打开表 ---------- */
     console.log('2. 展开侧栏并打开一张表')
-    await page.waitForFunction(() => document.querySelectorAll('.tree-row').length > 0, { timeout: 25000 })
+    await page.waitForSelector('.conn-row', { timeout: 25000 })
     if (!(await page.$('.tree-row[data-node="db"]'))) {
-      const connRow = await page.$('.tree-row[data-node="conn"]')
+      const connRow = await page.$('.conn-row')
       if (connRow) await connRow.click()
     }
     await page.waitForSelector('.tree-row[data-node="db"]', { timeout: 25000 })
@@ -335,18 +342,27 @@ async function main() {
     await page.click('.result-tab.failure-tab')
     await page.waitForSelector('.exec-split', { timeout: 15000 })
     const splitInfo = await page.evaluate(() => ({
-      success: document.querySelector('.exec-success-simple')?.innerText ?? '',
+      successHead: document.querySelector('.success-head')?.innerText ?? '',
+      successItems: document.querySelectorAll('.success-item').length,
+      successDetails: document.querySelectorAll('.success-detail').length,
       failureItems: document.querySelectorAll('.failure-item').length,
       detailsOpen: document.querySelectorAll('.failure-detail').length,
       leftX: document.querySelector('.exec-side')?.getBoundingClientRect().left ?? 0,
       rightX: document.querySelectorAll('.exec-side')[1]?.getBoundingClientRect().left ?? 0,
     }))
-    check(splitInfo.success.includes('成功 3 条语句'), '左栏是简单文字的成功提示（不放大卡片）')
-    check(splitInfo.success.includes('查询时间'), '成功提示带查询时间')
+    check(splitInfo.successHead.includes('成功') && splitInfo.successHead.includes('查询时间'), '左栏成功头带条数与查询时间')
+    check(splitInfo.successItems === 3, `左栏列出 3 条成功概述（实际 ${splitInfo.successItems}）`)
+    check(splitInfo.successDetails === 0, '成功项默认只显示摘要，不展开详情')
     check(splitInfo.failureItems === 2, `右栏列出两条失败概述（实际 ${splitInfo.failureItems}）`)
     check(splitInfo.detailsOpen === 0, '失败项默认只显示概述，不展开详情')
     check(splitInfo.rightX > splitInfo.leftX, '左右分栏：成功在左、失败在右')
     await shot('verify-04-failure-split')
+
+    const firstSuccess = await page.$('.success-item .success-summary')
+    await firstSuccess.click()
+    await page.waitForSelector('.success-detail', { timeout: 8000 })
+    const successDetail = await page.$eval('.success-detail', (el) => el.innerText)
+    check(successDetail.includes('SELECT 1 AS ok_one'), '点成功概述后向下展开详情（含 SQL）')
 
     const firstFailure = await page.$('.failure-item .failure-summary')
     await firstFailure.click()
@@ -392,12 +408,19 @@ async function main() {
     await page.waitForSelector('.exec-split', { timeout: 30000 })
     const autoSplit = await page.evaluate(() => ({
       split: document.querySelectorAll('.exec-split').length,
-      success: document.querySelector('.exec-success-simple')?.innerText ?? '',
+      single: document.querySelectorAll('.exec-split.single').length,
+      sides: document.querySelectorAll('.exec-side').length,
+      resultHead: document.querySelectorAll('.result-head').length,
+      successHead: document.querySelectorAll('.success-head').length,
+      failHead: document.querySelector('.fail-head')?.innerText ?? '',
       failureItems: document.querySelectorAll('.failure-item').length,
     }))
-    check(autoSplit.split === 1, '全部失败时自动显示左右分栏')
-    check(autoSplit.success.includes('成功 0 条语句'), '左栏成功提示显示 0 条')
-    check(autoSplit.failureItems === 2, `右栏两条失败概述（实际 ${autoSplit.failureItems}）`)
+    check(autoSplit.split === 1, '全部失败时自动进入失败汇总')
+    check(autoSplit.resultHead === 0, '失败汇总页不再显示顶部页签栏（只留分栏内容）')
+    check(autoSplit.single === 1 && autoSplit.sides === 1, '只有失败时占满整个窗口，不显示空的成功栏')
+    check(autoSplit.successHead === 0, '没有成功语句时不渲染成功栏')
+    check(autoSplit.failHead.includes('共 2 条语句') && autoSplit.failHead.includes('查询时间'), '失败栏头部显示语句数与查询时间')
+    check(autoSplit.failureItems === 2, `失败列表两条概述（实际 ${autoSplit.failureItems}）`)
     await shot('verify-06-all-failed')
 
     /* ---------- 保存流程（临时表，结束后删除） ---------- */

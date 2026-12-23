@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { ColumnInfo, Connection, DatabaseInfo, RoutineInfo, SearchResultItem, TableInfo, TriggerInfo } from '../types'
+import type { ColumnInfo, Connection, DatabaseInfo, DriverMeta, RoutineInfo, SearchResultItem, TableInfo, TriggerInfo } from '../types'
 import { api, ApiError } from '../api'
 import { Icon } from './Icon'
 import { TableSubTree } from './TableSubTree'
@@ -13,6 +13,13 @@ import {
   viewAnnotationKey,
   VIEW_ANNOTATIONS_EVENT,
 } from '../view-annotations'
+import {
+  buildConnectionMenu,
+  buildDatabaseMenu,
+  databaseNoun,
+  type ConnectionMenuAction,
+  type DatabaseMenuAction,
+} from '../driver-menus'
 
 export interface DbLoadState {
   status: 'idle' | 'loading' | 'ready' | 'error'
@@ -73,6 +80,8 @@ interface Props {
   onImportDatabase: (conn: Connection, database: string) => void
   /** 用户管理 */
   onManageUsers: (conn: Connection) => void
+  /** 驱动 meta：菜单项与「数据库 / 模式」称呼按它生成 */
+  drivers: DriverMeta[]
   /** 当前驱动能力：不支持的操作在菜单里禁用（缺省视为都支持，兼容旧数据） */
   canUse?: (conn: Connection, capability: string) => boolean
 }
@@ -142,10 +151,16 @@ export function Sidebar({
   onDesignIndex, onCopyTable, onExportTable, onImportTable, onNewObject, onEditObject, onDropObject,
   onTruncateTable,
   onCreateDatabase, onDropDatabase, onExportDatabase, onImportDatabase, onManageUsers,
-  onTreeSelection, canUse,
+  onTreeSelection, canUse, drivers,
 }: Props) {
   const toast = useToast()
   const can = (conn: Connection, capability: string) => canUse?.(conn, capability) ?? true
+  const metaOf = (conn: Connection) => drivers.find((driver) => driver.id === conn.driver) ?? null
+  const dbNoun = (conn: Connection) => databaseNoun(metaOf(conn))
+  const dbNounOfConnId = (connId?: string | null) => {
+    const conn = connections.find((item) => item.id === connId)
+    return conn ? dbNoun(conn) : '数据库'
+  }
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [tableStates, setTableStates] = useState<Record<string, LoadState<TableInfo>>>({})
   const [columnStates, setColumnStates] = useState<Record<string, LoadState<ColumnInfo>>>({})
@@ -363,32 +378,39 @@ export function Sidebar({
 
   /* ---------------- 右键菜单 ---------------- */
 
+  const testConnection = async (conn: Connection) => {
+    try {
+      const result = await api.testConnection(conn.id)
+      toast.ok(`连接正常 · ${result.serverVersion ?? ''}`)
+    } catch (err) {
+      toast.err((err as ApiError).message)
+    }
+  }
+
   const openConnMenu = (conn: Connection, x: number, y: number) => {
-    setMenu({
-      x,
-      y,
-      items: [
-        { label: '新建数据库…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onCreateDatabase(conn) },
-        { label: '用户管理…', icon: 'eye', disabled: !can(conn, 'users'), onClick: () => onManageUsers(conn) },
-        { label: '刷新库列表', icon: 'refresh', onClick: () => onLoadDatabases(conn.id, true) },
-        { separator: true, label: '' },
-        { label: '编辑连接', icon: 'edit', onClick: () => onEditConnection(conn) },
-        {
-          label: '测试连接',
-          icon: 'plug',
-          onClick: async () => {
-            try {
-              const result = await api.testConnection(conn.id)
-              toast.ok(`连接正常 · ${result.serverVersion ?? ''}`)
-            } catch (err) {
-              toast.err((err as ApiError).message)
-            }
+    const handlers: Record<ConnectionMenuAction, () => void> = {
+      createDatabase: () => onCreateDatabase(conn),
+      users: () => onManageUsers(conn),
+      refreshDatabases: () => onLoadDatabases(conn.id, true),
+      editConnection: () => onEditConnection(conn),
+      testConnection: () => void testConnection(conn),
+      deleteConnection: () => onDeleteConnection(conn),
+    }
+    const items: MenuItem[] = buildConnectionMenu({
+      meta: metaOf(conn),
+      can: (capability) => can(conn, capability),
+    }).map((entry) =>
+      entry.kind === 'separator'
+        ? { separator: true, label: '' }
+        : {
+            label: entry.label,
+            icon: entry.icon,
+            disabled: entry.disabled,
+            danger: entry.danger,
+            onClick: handlers[entry.action],
           },
-        },
-        { separator: true, label: '' },
-        { label: '删除连接', icon: 'trash', danger: true, onClick: () => onDeleteConnection(conn) },
-      ],
-    })
+    )
+    setMenu({ x, y, items })
   }
 
   /** 分类节点（表/视图/函数/触发器）的右键菜单：新建 + 刷新 */
@@ -609,34 +631,33 @@ export function Sidebar({
     event.preventDefault()
     event.stopPropagation()
     setSelectedDb({ connId: conn.id, database })
-    setMenu({
-      x: event.clientX,
-      y: event.clientY,
-      items: [
-        { label: '刷新', icon: 'refresh', onClick: () => void refreshDatabase(conn, database) },
-        { label: '新建表…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onDesignTable(conn, database) },
-        { label: '新建数据库…', icon: 'plus', disabled: !can(conn, 'ddl'), onClick: () => onCreateDatabase(conn) },
-        { separator: true, label: '' },
-        { label: '导出为 SQL 脚本…', icon: 'download', disabled: !can(conn, 'export'), onClick: () => onExportDatabase(conn, database) },
-        { label: '导入 SQL 脚本…', icon: 'upload', onClick: () => onImportDatabase(conn, database) },
-        { separator: true, label: '' },
-        {
-          label: '复制库名',
-          icon: 'copy',
-          onClick: async () => {
-            await navigator.clipboard.writeText(database)
-            toast.ok(`已复制 ${database}`)
+    const handlers: Record<DatabaseMenuAction, () => void> = {
+      refresh: () => void refreshDatabase(conn, database),
+      createTable: () => onDesignTable(conn, database),
+      createDatabase: () => onCreateDatabase(conn),
+      exportDatabase: () => onExportDatabase(conn, database),
+      importDatabase: () => onImportDatabase(conn, database),
+      copyName: async () => {
+        await navigator.clipboard.writeText(database)
+        toast.ok(`已复制 ${database}`)
+      },
+      dropDatabase: () => onDropDatabase(conn, database),
+    }
+    const items: MenuItem[] = buildDatabaseMenu({
+      meta: metaOf(conn),
+      can: (capability) => can(conn, capability),
+    }).map((entry) =>
+      entry.kind === 'separator'
+        ? { separator: true, label: '' }
+        : {
+            label: entry.label,
+            icon: entry.icon,
+            disabled: entry.disabled,
+            danger: entry.danger,
+            onClick: handlers[entry.action],
           },
-        },
-        {
-          label: '删除数据库…',
-          icon: 'trash',
-          danger: true,
-          disabled: !can(conn, 'ddl'),
-          onClick: () => onDropDatabase(conn, database),
-        },
-      ],
-    })
+    )
+    setMenu({ x: event.clientX, y: event.clientY, items })
   }
 
   /* ---------------- 渲染：字段 / 表 / 函数 ---------------- */
@@ -963,8 +984,9 @@ export function Sidebar({
 
   const renderDatabases = (conn: Connection) => {
     const state = dbStates[conn.id]
+    const noun = dbNoun(conn)
     if (!state || state.status === 'idle' || state.status === 'loading') {
-      return <div className="tree-empty" style={{ paddingLeft: 22 }}>正在读取数据库列表…</div>
+      return <div className="tree-empty" style={{ paddingLeft: 22 }}>正在读取{noun}列表…</div>
     }
     if (state.status === 'error') {
       return (
@@ -974,7 +996,7 @@ export function Sidebar({
       )
     }
     const list = state.list ?? []
-    if (list.length === 0) return <div className="tree-empty" style={{ paddingLeft: 22 }}>没有可见的数据库</div>
+    if (list.length === 0) return <div className="tree-empty" style={{ paddingLeft: 22 }}>没有可见的{noun}</div>
     return list.map((database) => {
       const dbKey = `db:${conn.id}:${database.name}`
       const open = expanded[dbKey] ?? false
@@ -982,7 +1004,7 @@ export function Sidebar({
       const hint = [
         database.charset ? `字符集：${database.charset}` : null,
         formatBytes(database.bytes) ? `大小：${formatBytes(database.bytes)}` : null,
-        database.system ? '系统库' : null,
+        database.system ? `系统${noun}` : null,
       ].filter(Boolean)
       return (
         <div key={dbKey}>
@@ -1032,7 +1054,11 @@ export function Sidebar({
         <input
           className="search-input"
           value={searchText}
-          placeholder={selectedDb ? `在 ${selectedDb.database} 中搜表名/列名/注释` : '先在下面选中一个数据库再搜索'}
+          placeholder={
+            selectedDb
+              ? `在 ${selectedDb.database} 中搜表名/列名/注释`
+              : `先在下面选中一个${dbNounOfConnId(activeConnId)}再搜索`
+          }
           disabled={!selectedDb}
           onChange={(event) => setSearchText(event.target.value)}
         />
@@ -1196,7 +1222,7 @@ export function Sidebar({
                 title={[
                   conn.file || `${conn.user}@${conn.host}:${conn.port}`,
                   `${driverLabel}${version ? ` ${version}` : ''}`,
-                  state?.list ? `${state.list.length} 个数据库` : null,
+                  state?.list ? `${state.list.length} 个${dbNoun(conn)}` : null,
                 ].filter(Boolean).join('\n')}
               >
                 <span

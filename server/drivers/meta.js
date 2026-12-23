@@ -11,6 +11,9 @@ export const CAPABILITY = {
   BROWSE: 'browse',
   EDIT: 'edit',
   DDL: 'ddl',
+  /** 新建 / 删除数据库（只有实现了这两个方法的驱动才声明，侧栏菜单据此显示） */
+  CREATE_DATABASE: 'createDatabase',
+  DROP_DATABASE: 'dropDatabase',
   INDEX: 'index',
   USERS: 'users',
   ROUTINES: 'routines',

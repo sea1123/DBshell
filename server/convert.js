@@ -1,13 +1,13 @@
 /**
- * 文件转换核心：把上传的表格文件解析成「工作表 → 行列」，再生成 SQL / CSV / JSON / XLSX。
+ * 文件转换核心：把上传的表格文件解析成「工作表 → 行列」，再按目标表列映射生成 SQL。
  *
- * 这里不碰 HTTP 和数据库：路由负责暂存上传文件，导入数据库仍走现有的 /api/import 通道。
- * 输出复用 transfer.js 的 writer，保证 SQL 方言转义、CSV 转义、XLSX 结构与导出功能一致。
+ * 这里不碰 HTTP 和数据库：路由负责暂存上传文件、读取目标表列；导入数据库仍走
+ * 现有的 /api/rows/insert-many 通道。SQL 输出复用 transfer.js 的 writer。
  */
 import path from 'node:path'
 import * as XLSX from 'xlsx'
 import { MAX_CONVERT_BYTES, MAX_CONVERT_MB } from './config.js'
-import { createWriter, formatMeta, parseCsv, parseJson } from './transfer.js'
+import { createWriter, formatMeta, parseCsv, parseJson, quoteSqlIdent } from './transfer.js'
 
 export class ConvertError extends Error {
   constructor(message, status = 400) {
@@ -22,11 +22,13 @@ export const CONVERT_MAX_ROWS = 100000
 export const CONVERT_MAX_COLUMNS = 500
 export const CONVERT_PREVIEW_ROWS = 20
 export const CONVERT_SOURCE_EXTS = ['.xlsx', '.xls', '.xlsm', '.csv', '.tsv', '.json']
-export const CONVERT_FORMATS = ['sql', 'csv', 'json', 'xlsx']
+export const CONVERT_FORMATS = ['sql']
 export const CONVERT_DIALECTS = ['mysql', 'mariadb', 'tidb', 'postgres', 'mssql', 'oracle', 'dameng', 'sqlite']
 
 const MAX_HEADER_SCAN_ROWS = 30
 const NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const INTEGER_RE = /^[+-]?\d+$/
+const INTEGER_TYPE_RE = /^(?:tinyint|smallint|mediumint|int|integer|bigint|serial|bigserial|smallserial)$/
 const DATE_TEXT_RE = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?$/
 
 function isPlainText(value) {
@@ -518,143 +520,286 @@ function normalizeColumnType(value) {
   return type
 }
 
-function resolveColumns(table, configs) {
-  if (!Array.isArray(configs) || !configs.length) throw new ConvertError('缺少列配置')
-  const byIndex = new Map()
-  for (const config of configs) {
-    const index = Number(config?.index)
-    if (!Number.isInteger(index) || index < 0 || index >= table.columns.length) {
-      throw new ConvertError('列配置和当前工作表不一致，请重新选择工作表或表头')
-    }
-    if (byIndex.has(index)) throw new ConvertError('列配置里有重复的列，请重新选择')
-    byIndex.set(index, config)
-  }
+/** 数据库自动生成、不能显式写值的列（生成列 / GENERATED ALWAYS AS IDENTITY） */
+export function isGeneratedTargetColumn(column) {
+  const extra = String(column?.extra || '')
+  return (
+    /identity_always/i.test(extra) ||
+    /\bgenerated\b/i.test(extra) ||
+    /(?:virtual|stored)\s+generated/i.test(extra)
+  )
+}
 
-  const selected = []
-  const used = new Map()
-  for (const column of table.columns) {
-    const config = byIndex.get(column.index)
-    if (!config || config.include === false) continue
-    const name = String(config.name ?? column.name ?? '').trim()
-    if (!name) throw new ConvertError('列名不能为空，请填写要输出的列名')
-    const lower = name.toLowerCase()
-    if (used.has(lower)) {
-      throw new ConvertError(`列名不能重复：「${name}」和「${used.get(lower)}」`)
-    }
-    used.set(lower, name)
-    selected.push({
-      index: column.index,
+/** 省略时数据库会自己给值的列（有默认值 / 自增 / identity） */
+function hasDatabaseValue(column) {
+  return column?.default != null || /auto_increment|identity/i.test(String(column?.extra || ''))
+}
+
+/** 必填列：不允许 NULL、没有默认值，也不是自增 / identity / 生成列 */
+export function isRequiredTargetColumn(column) {
+  return !column?.nullable && !hasDatabaseValue(column) && !isGeneratedTargetColumn(column)
+}
+
+const TEMPORAL_TYPE_RE = /^(?:date|datetime|datetime2|smalldatetime|datetimeoffset|timestamp|timestamptz|timetz|time)$/
+
+function temporalTypeBase(column) {
+  return String(column?.dataType || '').trim().toLowerCase().split(/[\s(]/)[0]
+}
+
+/** 时间类型的列（date / datetime / timestamp / time 等，含带精度或时区的写法） */
+export function isTemporalTargetColumn(column) {
+  return TEMPORAL_TYPE_RE.test(temporalTypeBase(column))
+}
+
+/** 必填的时间列：留空时默认使用当前时间 */
+function isAutoNowTargetColumn(column) {
+  return isRequiredTargetColumn(column) && isTemporalTargetColumn(column)
+}
+
+function pad2(value) {
+  return String(value).padStart(2, '0')
+}
+
+/** 按列类型输出当前时间：date 只给日期，time 只给时间，其余给完整日期时间 */
+function currentTimeText(column, now = new Date()) {
+  const base = temporalTypeBase(column)
+  const date = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+  const time = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
+  if (base === 'date') return date
+  if (base === 'time' || base === 'timetz') return time
+  return `${date} ${time}`
+}
+
+function normalizeTargetColumns(targetColumns) {
+  if (!Array.isArray(targetColumns) || !targetColumns.length) {
+    throw new ConvertError('缺少目标表列信息，请选择要写入的表')
+  }
+  const list = []
+  const seen = new Set()
+  for (const item of targetColumns) {
+    const name = String(item?.name ?? '').trim()
+    if (!name) continue
+    if (seen.has(name)) throw new ConvertError(`目标表列名重复：${name}`)
+    seen.add(name)
+    list.push({
       name,
-      type: normalizeColumnType(config.type),
-      inferredType: column.inferredType,
+      dataType: String(item?.dataType ?? ''),
+      nullable: Boolean(item?.nullable),
+      default: item?.default == null ? null : String(item.default),
+      extra: String(item?.extra ?? ''),
     })
   }
-  if (!selected.length) throw new ConvertError('至少选择一列才能转换')
-  return selected
+  if (!list.length) throw new ConvertError('目标表没有可写入的列')
+  return list
 }
 
-function prepareRows(upload, options) {
+/**
+ * 源文件列设置：只决定每个文件列按什么类型读取（auto / text / number / date）。
+ * 列名不在这里改——生成 SQL 时用的是目标表的列名。
+ */
+function resolveSourceColumns(table, configs) {
+  const byIndex = new Map()
+  if (configs != null) {
+    if (!Array.isArray(configs)) throw new ConvertError('列配置格式不正确')
+    for (const config of configs) {
+      const index = Number(config?.index)
+      if (!Number.isInteger(index) || index < 0 || index >= table.columns.length) {
+        throw new ConvertError('列配置和当前工作表不一致，请重新选择工作表或表头')
+      }
+      if (byIndex.has(index)) throw new ConvertError('列配置里有重复的列，请重新选择')
+      byIndex.set(index, normalizeColumnType(config?.type))
+    }
+  }
+  return table.columns.map((column) => ({
+    index: column.index,
+    name: column.name,
+    inferredType: column.inferredType,
+    type: byIndex.get(column.index) ?? 'auto',
+  }))
+}
+
+/** 固定值按目标列类型和方言转成 SQL/绑定用的形状；空白在调用处已经按 NULL 处理 */
+function coerceFixedValue(text, column, dialect) {
+  const type = String(column.dataType || '').trim().toLowerCase()
+  const base = type.split(/[\s(]/)[0]
+  if (INTEGER_TYPE_RE.test(base)) {
+    const trimmed = text.trim()
+    if (INTEGER_RE.test(trimmed) && Math.abs(Number(trimmed)) <= 9007199254740991) return Number(trimmed)
+  }
+  // PostgreSQL 的 boolean 列不接受整数 1/0 字面量；保留字符串 'true'/'false'/'1'/'0' 让数据库按 boolean 解析
+  if (dialect === 'postgres' && (base === 'boolean' || base === 'bool')) return text
+  const mysqlFamily = ['mysql', 'mariadb', 'tidb'].includes(dialect)
+  if (
+    base === 'boolean' ||
+    base === 'bool' ||
+    base === 'bit' ||
+    (mysqlFamily && /^tinyint\(1\)/.test(type))
+  ) {
+    const lower = text.trim().toLowerCase()
+    if (['true', '1', 't', 'yes', 'y'].includes(lower)) return 1
+    if (['false', '0', 'f', 'no', 'n'].includes(lower)) return 0
+  }
+  return text
+}
+
+/**
+ * 读文件 + 校验列映射，按目标表列顺序生成要写入的列名与行数据。
+ * 省略的列不进入 INSERT 列清单（数据库用默认值 / NULL）；必填列没有来源或固定值就拒绝；
+ * 非空列在任意一行算出 NULL 也拒绝，保证生成的内容能直接写入目标表。
+ */
+function prepareMappedRows(upload, options) {
   const table = readTable(upload, options?.sheet, options?.headerRow)
   if (!table.rows.length) throw new ConvertError('当前选择没有数据行，无法转换')
-  const selected = resolveColumns(table, options?.columns)
-  const rows = table.rows.map((row) =>
-    selected.map((column) =>
-      coerceValue(row[column.index] ?? null, column.type === 'auto' ? column.inferredType : column.type),
-    ),
+  const targetColumns = normalizeTargetColumns(options?.targetColumns)
+  const sourceColumns = resolveSourceColumns(table, options?.columns)
+  const dialect = String(options?.dialect || '').toLowerCase()
+
+  const rawMapping = options?.mapping
+  if (!Array.isArray(rawMapping) || !rawMapping.length) {
+    throw new ConvertError('缺少列映射，请为目标表列选择文件列或填写固定值')
+  }
+  const targetByName = new Map(targetColumns.map((column) => [column.name, column]))
+  const entries = new Map()
+  for (const raw of rawMapping) {
+    const targetName = String(raw?.target ?? '').trim()
+    if (!targetName) throw new ConvertError('列映射缺少目标列名')
+    const column = targetByName.get(targetName)
+    if (!column) throw new ConvertError(`目标表没有列：${targetName}`)
+    if (entries.has(column.name)) throw new ConvertError(`目标表的列被重复映射：${column.name}`)
+    const mode = String(raw?.mode ?? '').toLowerCase()
+    if (!['source', 'fixed', 'omit'].includes(mode)) {
+      throw new ConvertError(`列「${column.name}」的映射方式不正确：${raw?.mode ?? '空'}`)
+    }
+    if (mode === 'omit') {
+      entries.set(column.name, { column, mode })
+      continue
+    }
+    if (isGeneratedTargetColumn(column)) {
+      throw new ConvertError(`列「${column.name}」由数据库自动生成，不能写入；请选择「不提供」`)
+    }
+    if (mode === 'source') {
+      const sourceIndex = Number(raw?.sourceIndex)
+      if (!Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= table.columns.length) {
+        throw new ConvertError(`列「${column.name}」选择的文件列不存在，请重新选择`)
+      }
+      entries.set(column.name, { column, mode, sourceIndex })
+      continue
+    }
+    const text = raw?.value == null ? '' : String(raw.value)
+    entries.set(column.name, {
+      column,
+      mode,
+      value: text.trim() === '' ? null : coerceFixedValue(text, column, dialect),
+    })
+  }
+
+  const mapped = []
+  const missingRequired = []
+  const now = new Date()
+  for (const column of targetColumns) {
+    let entry = entries.get(column.name)
+    if (!entry || entry.mode === 'omit') {
+      if (isAutoNowTargetColumn(column)) {
+        entry = { column, mode: 'fixed', value: currentTimeText(column, now), autoNow: true }
+      } else {
+        if (isRequiredTargetColumn(column)) missingRequired.push(column.name)
+        continue
+      }
+    } else if (entry.mode === 'fixed' && entry.value == null && isAutoNowTargetColumn(column)) {
+      entry = { column, mode: 'fixed', value: currentTimeText(column, now), autoNow: true }
+    }
+    if (entry.mode === 'fixed' && entry.value == null && isRequiredTargetColumn(column)) {
+      missingRequired.push(column.name)
+    }
+    mapped.push(entry)
+  }
+  if (missingRequired.length) {
+    throw new ConvertError(`目标表必填列还没有提供值：${missingRequired.join('、')}`)
+  }
+  if (!mapped.length) throw new ConvertError('至少为一列选择文件列或填写固定值')
+
+  const sourceByIndex = new Map(sourceColumns.map((column) => [column.index, column]))
+  const names = mapped.map((entry) => entry.column.name)
+  const rows = table.rows.map((row, rowIndex) =>
+    mapped.map((entry) => {
+      if (entry.mode === 'fixed') return entry.value
+      const source = sourceByIndex.get(entry.sourceIndex)
+      const type = source.type === 'auto' ? source.inferredType : source.type
+      const value = coerceValue(row[entry.sourceIndex] ?? null, type)
+      if (value == null && !entry.column.nullable) {
+        throw new ConvertError(
+          `第 ${rowIndex + 1} 行在列「${entry.column.name}」没有值，但目标表这一列不允许 NULL；请更换文件列或填写固定值`,
+        )
+      }
+      return value
+    }),
   )
+  mapped.forEach((entry, columnIndex) => {
+    if (entry.mode !== 'fixed' || entry.column.nullable) return
+    if (rows.some((row) => row[columnIndex] == null)) {
+      throw new ConvertError(`列「${entry.column.name}」不允许 NULL，固定值不能留空`)
+    }
+  })
+
   return {
     table,
-    selected,
+    targetColumns,
+    sourceColumns,
+    names,
     rows,
-    names: selected.map((column) => column.name),
-  }
-}
-
-/** 直接导入用：返回当前列设置下的列名和数据行（数值/空值/日期已整理好） */
-export function convertRowsForImport(upload, options) {
-  const prepared = prepareRows(upload, options)
-  return {
-    columns: prepared.names,
-    rows: prepared.rows,
-    rowCount: prepared.rows.length,
     fileNameBase: fileNameBase(upload, options?.sheet),
   }
 }
 
+/** 直接导入用：返回目标表列名和映射后的数据行（与生成 SQL 的内容完全一致） */
+export function convertRowsForImport(upload, options) {
+  const prepared = prepareMappedRows(upload, options)
+  return {
+    columns: prepared.names,
+    rows: prepared.rows,
+    rowCount: prepared.rows.length,
+    fileNameBase: prepared.fileNameBase,
+  }
+}
+
 /**
- * 生成目标文件内容。
- * SQL 对象里需要 table / dialect；CSV、JSON、XLSX 不需要。
+ * 生成 SQL 脚本。目标表列从 options.targetColumns 传入（路由读目标表后提供）；
+ * SQL 方言、目标库/模式和表名都来自所选目标表，列名就是目标表列名。
  */
 export function runConversion(upload, options) {
-  const format = String(options?.format || '').toLowerCase()
-  if (!CONVERT_FORMATS.includes(format)) throw new ConvertError(`不支持的输出格式：${format || '空'}`)
-  const prepared = prepareRows(upload, options)
-  const meta = formatMeta(format)
+  const format = String(options?.format || 'sql').toLowerCase()
+  if (!CONVERT_FORMATS.includes(format)) {
+    throw new ConvertError(`不支持的输出格式：${format || '空'}（当前只支持生成 SQL）`)
+  }
+  const prepared = prepareMappedRows(upload, options)
+  const meta = formatMeta('sql')
+  const dialect = String(options?.dialect || '').toLowerCase()
+  if (!CONVERT_DIALECTS.includes(dialect)) throw new ConvertError(`不支持的 SQL 方言：${dialect || '空'}`)
+  const tableName = String(options?.table || '').trim()
+  if (!tableName) throw new ConvertError('请选择要写入的目标表')
+  const schema = String(options?.schema || '').trim()
+  const tableRef = schema
+    ? `${quoteSqlIdent(schema, dialect)}.${quoteSqlIdent(tableName, dialect)}`
+    : quoteSqlIdent(tableName, dialect)
   const columns = prepared.names.map((name) => ({ name }))
-  const base = fileNameBase(upload, options?.sheet)
-  const fileName = `${base}.${meta.ext}`
-
-  if (format === 'sql') {
-    const tableName = String(options?.table || '').trim()
-    if (!tableName) throw new ConvertError('请填写 SQL 插入语句使用的表名')
-    const dialect = String(options?.dialect || 'mysql').toLowerCase()
-    if (!CONVERT_DIALECTS.includes(dialect)) throw new ConvertError(`不支持的 SQL 方言：${dialect}`)
-    const writer = createWriter('sql', { table: tableName, columns, dialect })
-    const chunks = [writer.start()]
-    for (let index = 0; index < prepared.rows.length; index += 2000) {
-      chunks.push(writer.rows(prepared.rows.slice(index, index + 2000)))
-    }
-    chunks.push(writer.end())
-    return {
-      format,
-      ext: meta.ext,
-      mime: meta.mime,
-      fileName,
-      content: chunks.join(''),
-      buffer: null,
-      columns: prepared.names,
-      rowCount: prepared.rows.length,
-      rows: prepared.rows,
-      dialect,
-      table: tableName,
-    }
-  }
-
-  const writer = createWriter(format, { table: '', columns })
-  if (format === 'xlsx') {
-    writer.start()
-    writer.rows(prepared.rows)
-    const buffer = writer.end()
-    return {
-      format,
-      ext: meta.ext,
-      mime: meta.mime,
-      fileName,
-      content: null,
-      buffer: Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || ''),
-      columns: prepared.names,
-      rowCount: prepared.rows.length,
-      rows: prepared.rows,
-    }
-  }
-
+  const writer = createWriter('sql', { table: tableName, tableRef, columns, dialect })
   const chunks = [writer.start()]
   for (let index = 0; index < prepared.rows.length; index += 2000) {
     chunks.push(writer.rows(prepared.rows.slice(index, index + 2000)))
   }
   chunks.push(writer.end())
-  let content = chunks.join('')
-  // CSV 给 Excel 打开时默认带 BOM，否则 Windows 上的 Excel 容易把中文认成乱码
-  if (format === 'csv') content = `\uFEFF${content}`
   return {
-    format,
+    format: 'sql',
     ext: meta.ext,
     mime: meta.mime,
-    fileName,
-    content,
+    fileName: `${prepared.fileNameBase}.${meta.ext}`,
+    content: chunks.join(''),
     buffer: null,
     columns: prepared.names,
     rowCount: prepared.rows.length,
     rows: prepared.rows,
+    dialect,
+    table: tableName,
+    schema,
   }
 }

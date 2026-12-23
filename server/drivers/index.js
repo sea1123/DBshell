@@ -5,7 +5,7 @@ import * as oracle from './oracle.js'
 import * as sqlite from './sqlite.js'
 import * as dameng from './dameng.js'
 import { HttpError } from '../errors.js'
-import { networkForm } from './meta.js'
+import { CAPABILITY, networkForm } from './meta.js'
 
 /**
  * 驱动注册表。
@@ -35,6 +35,8 @@ const tidbMeta = {
   defaultPort: 4000,
   defaultUser: 'root',
   form: networkForm({ databasePlaceholder: '例如 test，可留空' }),
+  // TiDB 不支持 MySQL 账号的部分属性（资源限制等），不提供 MySQL 账号式的用户管理
+  capabilities: mysql.meta.capabilities.filter((capability) => capability !== CAPABILITY.USERS),
 }
 
 const registry = {

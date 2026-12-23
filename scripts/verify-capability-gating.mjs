@@ -5,7 +5,8 @@
  * 其余接口走真实服务；用本机真实 MySQL 连接打开一张表，检查：
  *   - 数据页没有「添加行 / 保存」等编辑按钮，显示「只读」
  *   - 结构页列/索引不能双击修改
- *   - 顶栏用户管理 / 诊断、侧栏建库建表 / 设计表 / 清空 / 删除等入口禁用
+ *   - 顶栏用户管理 / 诊断禁用；侧栏按能力不显示的菜单项（新建数据库 / 用户管理 / 删除数据库）
+ *     直接不出现，仍显示的能力项（新建表 / 导出 / 设计表 / 清空 / 删除等）保持禁用
  *
  * 前置：npm run build 后 node server/index.js 运行在 3001 端口，且有一个能连通的 MySQL 连接。
  * 用法：node scripts/verify-capability-gating.mjs
@@ -154,15 +155,20 @@ async function main() {
         const item = [...document.querySelectorAll('.menu-item')].find((el) => (el.textContent || '').includes(label))
         return item ? item.disabled : null
       }, text)
-    check(await menuDisabled('新建数据库'), '连接菜单「新建数据库」禁用')
-    check(await menuDisabled('用户管理'), '连接菜单「用户管理」禁用')
+    const menuHas = async (text) =>
+      page.evaluate((label) => {
+        return [...document.querySelectorAll('.menu-item')].some((el) => (el.textContent || '').includes(label))
+      }, text)
+    check(!(await menuHas('新建数据库')), '连接菜单不显示「新建数据库」（能力被裁掉时隐藏）')
+    check(!(await menuHas('用户管理')), '连接菜单不显示「用户管理」（能力被裁掉时隐藏）')
+    check(await menuDisabled('刷新库列表') === false, '连接菜单仍保留并启用「刷新库列表」')
     await page.keyboard.press('Escape')
 
     await page.click(`[data-node="db"][data-name="${database.name}"]`, { button: 'right' })
     await page.waitForSelector('.menu')
     check(await menuDisabled('新建表'), '数据库菜单「新建表」禁用')
-    check(await menuDisabled('新建数据库'), '数据库菜单「新建数据库」禁用')
-    check(await menuDisabled('删除数据库'), '数据库菜单「删除数据库」禁用')
+    check(!(await menuHas('新建数据库')), '数据库菜单不显示「新建数据库」')
+    check(!(await menuHas('删除数据库')), '数据库菜单不显示「删除数据库」')
     await page.screenshot({ path: path.join(SHOT_DIR, 'verify-36-capability-menus.png') })
     await page.keyboard.press('Escape')
 

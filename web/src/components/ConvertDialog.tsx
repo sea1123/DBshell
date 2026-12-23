@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type {
   ColumnInfo,
   Connection,
+  ConvertColumnMapping,
   ConvertColumnSetting,
   ConvertColumnSettingType,
   ConvertColumnType,
-  ConvertFormat,
   ConvertPreview,
   ConvertRunPayload,
   ConvertUploadInfo,
@@ -16,6 +16,7 @@ import type {
 import { api } from '../api'
 import { Modal } from './Modal'
 import { Icon } from './Icon'
+import { SearchableSelect } from './SearchableSelect'
 import { TransferProgress } from './TransferProgress'
 import { useToast } from './Toast'
 import { MAX_CONVERT_BYTES, MAX_CONVERT_MB, formatBytes, nativeFilePath } from '../limits'
@@ -27,29 +28,6 @@ interface Props {
   onClose: () => void
   onImported?: (target: { connectionId: string; database: string; schema: string; table: string }) => void
 }
-
-interface FormatInfo {
-  value: ConvertFormat
-  label: string
-  ext: string
-  hint: string
-}
-
-const FORMATS: FormatInfo[] = [
-  { value: 'sql', label: 'SQL 脚本', ext: 'sql', hint: '生成 INSERT 插入语句（不包含建表语句）' },
-  { value: 'csv', label: 'CSV', ext: 'csv', hint: 'UTF-8（带 BOM），逗号分隔' },
-  { value: 'json', label: 'JSON', ext: 'json', hint: '对象数组，一行一条记录' },
-  { value: 'xlsx', label: 'Excel', ext: 'xlsx', hint: '单工作表的 .xlsx 文件' },
-]
-
-const DIALECTS = [
-  { value: 'mysql', label: 'MySQL / MariaDB / TiDB' },
-  { value: 'postgres', label: 'PostgreSQL' },
-  { value: 'mssql', label: 'SQL Server' },
-  { value: 'oracle', label: 'Oracle' },
-  { value: 'dameng', label: '达梦 DM8' },
-  { value: 'sqlite', label: 'SQLite' },
-]
 
 const COLUMN_TYPES: { value: ConvertColumnSettingType; label: string }[] = [
   { value: 'auto', label: '自动' },
@@ -79,11 +57,6 @@ function sourceDirOf(file: File) {
   return cut > 0 ? normalized.slice(0, cut) : ''
 }
 
-function defaultTableName(fileName: string) {
-  const base = fileName.replace(/\.[^.]+$/, '').trim()
-  return base || 'table_name'
-}
-
 function tableKey(table: TableInfo) {
   return `${table.schema}::${table.name}`
 }
@@ -105,6 +78,35 @@ function progressDetail(event: ImportProgressEvent) {
   return event.message || ''
 }
 
+/** 数据库自动生成、不能显式写值的列（生成列 / GENERATED ALWAYS AS IDENTITY） */
+function isGeneratedTargetColumn(column: ColumnInfo) {
+  const extra = String(column.extra || '')
+  return /identity_always/i.test(extra) || /\bgenerated\b/i.test(extra) || /(?:virtual|stored)\s+generated/i.test(extra)
+}
+
+/** 省略时数据库会自己给值的列（有默认值 / 自增 / identity） */
+function hasDatabaseValue(column: ColumnInfo) {
+  return column.default != null || /auto_increment|identity/i.test(String(column.extra || ''))
+}
+
+/** 必填列：不允许 NULL、没有默认值，也不是自增 / identity / 生成列 */
+function isRequiredTargetColumn(column: ColumnInfo) {
+  return !column.nullable && !hasDatabaseValue(column) && !isGeneratedTargetColumn(column)
+}
+
+const TEMPORAL_TYPE_RE = /^(?:date|datetime|datetime2|smalldatetime|datetimeoffset|timestamp|timestamptz|timetz|time)$/
+
+/** 时间类型的列（date / datetime / timestamp / time 等，含带精度或时区的写法） */
+function isTemporalTargetColumn(column: ColumnInfo) {
+  const base = String(column.dataType || '').trim().toLowerCase().split(/[\s(]/)[0]
+  return TEMPORAL_TYPE_RE.test(base)
+}
+
+/** 必填的时间列：留空时默认使用当前时间（由服务端生成，保证 SQL / 导入一致） */
+function isAutoNowTargetColumn(column: ColumnInfo) {
+  return isRequiredTargetColumn(column) && isTemporalTargetColumn(column)
+}
+
 export function ConvertDialog({ connections, activeConnectionId, onClose, onImported }: Props) {
   const toast = useToast()
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -116,11 +118,11 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
   const [headerChoice, setHeaderChoice] = useState<'auto' | number>('auto')
   const [preview, setPreview] = useState<ConvertPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
+  /* 文件列设置：只决定这一列按什么类型读取，输出列名以目标表为准 */
   const [columns, setColumns] = useState<ConvertColumnSetting[]>([])
-  const [format, setFormat] = useState<ConvertFormat>('sql')
+  /* 列映射：只保存用户改过的目标列；没改过的按列名自动匹配文件列 */
+  const [mappingEdits, setMappingEdits] = useState<Record<string, ConvertColumnMapping>>({})
   const [mode, setMode] = useState<Mode>('file')
-  const [dialect, setDialect] = useState('mysql')
-  const [tableName, setTableName] = useState('')
 
   const [busy, setBusy] = useState(false)
   const [busyLabel, setBusyLabel] = useState('')
@@ -136,7 +138,7 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     dialect: string
   } | null>(null)
 
-  /* 直接导入用的目标（连接 → 库 → 表） */
+  /* 目标表（连接 → 库 → 表）：生成 SQL / 直接导入都以它为准 */
   const [targetConnId, setTargetConnId] = useState('')
   const [targetDatabases, setTargetDatabases] = useState<DatabaseInfo[]>([])
   const [targetDatabase, setTargetDatabase] = useState('')
@@ -163,10 +165,7 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     })
   }, [connections, activeConnectionId])
 
-  // 可复制插入语句只对 SQL 目标有意义；没有连接时「直接导入」不可用
-  useEffect(() => {
-    if (format !== 'sql' && mode === 'copy') setMode('file')
-  }, [format, mode])
+  // 没有连接时「直接导入」不可用
   useEffect(() => {
     if (!connections.length && mode === 'import') setMode('file')
   }, [connections.length, mode])
@@ -189,13 +188,10 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
       .then((result) => {
         if (cancelled) return
         setPreview(result)
-        const hasAnyHeader = result.columns.some((column) => column.hasHeader)
         setColumns(
           result.columns.map((column) => ({
             index: column.index,
-            name: column.name,
             type: 'auto',
-            include: hasAnyHeader ? column.hasHeader : true,
           })),
         )
       })
@@ -211,10 +207,10 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     }
   }, [upload, sheetName, headerChoice])
 
-  /* ---------------- 直接导入：库列表、表列表、列 ---------------- */
+  /* ---------------- 目标表：库列表、表列表、列 ---------------- */
 
   useEffect(() => {
-    if (mode !== 'import' || !targetConnId) return
+    if (!targetConnId) return
     let cancelled = false
     setTargetDbLoading(true)
     setTargetDbError(null)
@@ -248,10 +244,10 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     return () => {
       cancelled = true
     }
-  }, [mode, targetConnId, connections])
+  }, [targetConnId, connections])
 
   useEffect(() => {
-    if (mode !== 'import' || !targetConnId || !targetDatabase) return
+    if (!targetConnId || !targetDatabase) return
     let cancelled = false
     setTargetTablesLoading(true)
     setTargetTablesError(null)
@@ -278,10 +274,10 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     return () => {
       cancelled = true
     }
-  }, [mode, targetConnId, targetDatabase])
+  }, [targetConnId, targetDatabase])
 
   useEffect(() => {
-    if (mode !== 'import' || !targetConnId || !targetDatabase || !targetTableKey) {
+    if (!targetConnId || !targetDatabase || !targetTableKey) {
       setTargetColumns(null)
       setTargetColumnsError(null)
       setTargetColumnsLoading(false)
@@ -310,75 +306,95 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     return () => {
       cancelled = true
     }
-  }, [mode, targetConnId, targetDatabase, targetTableKey, targetTables])
+  }, [targetConnId, targetDatabase, targetTableKey, targetTables])
 
-  /* ---------------- 校验 ---------------- */
+  /* ---------------- 列映射 ---------------- */
 
-  const includedColumns = columns.filter((column) => column.include)
-
-  let columnIssue = ''
-  if (upload && preview) {
-    if (!includedColumns.length) columnIssue = '至少勾选一列才能转换'
-    else if (includedColumns.some((column) => !column.name.trim())) columnIssue = '列名不能为空，请填写要输出的列名'
-    else {
-      const seen = new Map<string, string>()
-      for (const column of includedColumns) {
-        const name = column.name.trim()
-        const key = name.toLowerCase()
-        if (seen.has(key)) {
-          columnIssue = `列名不能重复：「${seen.get(key)}」和「${name}」`
-          break
-        }
-        seen.set(key, name)
-      }
-    }
-    if (!columnIssue && preview.totalRows === 0) columnIssue = '当前选择没有数据行，无法转换'
-  }
+  // 换文件 / 换工作表 / 换表后，之前手改的映射可能指向别的列，直接清空重新自动匹配
+  useEffect(() => {
+    setMappingEdits({})
+  }, [preview, targetColumns])
 
   // PostgreSQL / Oracle / 达梦 的标识符是区分大小写的（驱动会加引号）；其余数据库按不区分大小写匹配
   const targetCaseSensitive = ['postgres', 'oracle', 'dameng'].includes(String(targetConn?.driver || ''))
-  const sameTargetColumn = (left: string, right: string) =>
+  const sameColumnName = (left: string, right: string) =>
     targetCaseSensitive ? left === right : left.toLowerCase() === right.toLowerCase()
 
-  const missingTargetColumns = useMemo(() => {
-    if (!targetColumns) return [] as string[]
-    return includedColumns
-      .map((column) => column.name.trim())
-      .filter(
-        (name) =>
-          name &&
-          !targetColumns.some((column) =>
-            ['postgres', 'oracle', 'dameng'].includes(String(targetConn?.driver || ''))
-              ? column.name === name
-              : column.name.toLowerCase() === name.toLowerCase(),
-          ),
-      )
-  }, [targetColumns, columns, targetConn?.driver])
-
-  let importIssue = ''
-  if (mode === 'import') {
-    if (!connections.length) importIssue = '还没有数据库连接，请先在左侧新建连接'
-    else if (!targetConn) importIssue = '请选择目标连接'
-    else if (targetDbLoading) importIssue = '正在读取数据库列表…'
-    else if (targetDbError) importIssue = targetDbError
-    else if (!targetDatabase) importIssue = '请选择目标数据库'
-    else if (targetTablesLoading) importIssue = '正在读取目标表列表…'
-    else if (targetTablesError) importIssue = targetTablesError
-    else if (!targetTable) importIssue = '请选择要导入的目标表'
-    else if (targetColumnsLoading) importIssue = '正在读取目标表的列…'
-    else if (targetColumnsError) importIssue = targetColumnsError
-    else if (!targetColumns) importIssue = '目标表的列还没有读取完成'
-    else if (missingTargetColumns.length) importIssue = `目标表没有这些列：${missingTargetColumns.join('、')}`
+  const mappingFor = (column: ColumnInfo): ConvertColumnMapping => {
+    const edited = mappingEdits[column.name]
+    if (edited) return edited
+    if (isGeneratedTargetColumn(column)) return { target: column.name, mode: 'omit' }
+    const source = preview?.columns.find((item) => sameColumnName(item.name, column.name))
+    return source
+      ? { target: column.name, mode: 'source', sourceIndex: source.index }
+      : { target: column.name, mode: 'omit' }
   }
+
+  const updateMapping = (targetName: string, next: Omit<ConvertColumnMapping, 'target'>) => {
+    setMappingEdits((previous) => ({ ...previous, [targetName]: { ...next, target: targetName } }))
+  }
+
+  /* ---------------- 校验 ---------------- */
+
+  let mappingIssue = ''
+  if (preview && targetColumns) {
+    if (preview.totalRows === 0) {
+      mappingIssue = '当前选择没有数据行，无法转换'
+    } else {
+      const active = targetColumns.filter(
+        (column) => mappingFor(column).mode !== 'omit' || isAutoNowTargetColumn(column),
+      )
+      if (!active.length) {
+        mappingIssue = '至少为一列选择文件列或填写固定值'
+      } else {
+        const missing: string[] = []
+        let badSource = ''
+        let generatedIssue = ''
+        for (const column of targetColumns) {
+          const mapping = mappingFor(column)
+          if (isGeneratedTargetColumn(column) && mapping.mode !== 'omit') {
+            generatedIssue = column.name
+            break
+          }
+          if (mapping.mode === 'source') {
+            if (!preview.columns.some((source) => source.index === mapping.sourceIndex)) badSource = column.name
+          } else if (mapping.mode === 'fixed') {
+            if ((mapping.value ?? '').trim() === '' && isRequiredTargetColumn(column) && !isAutoNowTargetColumn(column)) {
+              missing.push(column.name)
+            }
+          } else if (isRequiredTargetColumn(column) && !isAutoNowTargetColumn(column)) {
+            missing.push(column.name)
+          }
+        }
+        if (generatedIssue) mappingIssue = `列「${generatedIssue}」由数据库自动生成，不能写入`
+        else if (badSource) mappingIssue = `列「${badSource}」选择的文件列不存在，请重新选择`
+        else if (missing.length) {
+          mappingIssue = `必填列还没有提供值：${missing.join('、')}（请选择文件列或直接填写值）`
+        }
+      }
+    }
+  }
+
+  let targetIssue = ''
+  if (!connections.length) targetIssue = '还没有数据库连接，请先在左侧新建连接'
+  else if (!targetConn) targetIssue = '请选择目标连接'
+  else if (targetDbLoading) targetIssue = '正在读取数据库列表…'
+  else if (targetDbError) targetIssue = targetDbError
+  else if (!targetDatabase) targetIssue = '请选择目标数据库'
+  else if (targetTablesLoading) targetIssue = '正在读取目标表列表…'
+  else if (targetTablesError) targetIssue = targetTablesError
+  else if (!targetTable) targetIssue = '请选择要写入的目标表'
+  else if (targetColumnsLoading) targetIssue = '正在读取目标表的列…'
+  else if (targetColumnsError) targetIssue = targetColumnsError
+  else if (!targetColumns) targetIssue = '目标表的列还没有读取完成'
 
   let startIssue = ''
   if (!fileMeta || !upload) startIssue = '请先选择要转换的文件'
   else if (uploading) startIssue = '正在解析文件…'
   else if (previewLoading) startIssue = '正在读取预览…'
   else if (!preview || !sheetName) startIssue = '请选择工作表和表头'
-  else if (columnIssue) startIssue = columnIssue
-  else if (mode === 'import' && importIssue) startIssue = importIssue
-  else if (mode !== 'import' && format === 'sql' && !tableName.trim()) startIssue = '请填写 SQL 插入语句使用的表名'
+  else if (targetIssue) startIssue = targetIssue
+  else if (mappingIssue) startIssue = mappingIssue
 
   const canStart = !busy && !uploading && !previewLoading && !startIssue
   const actionLabel = mode === 'import' ? '导入数据库' : mode === 'copy' ? '生成插入语句' : '转换并保存…'
@@ -414,6 +430,7 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     setFileMeta(null)
     setPreview(null)
     setColumns([])
+    setMappingEdits({})
     setSheetName('')
     setHeaderChoice('auto')
     try {
@@ -423,7 +440,6 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
       setFileMeta({ name: file.name, size: file.size, sourceDir: sourceDirOf(file) })
       setSheetName(preferred?.name || '')
       setHeaderChoice('auto')
-      setTableName(defaultTableName(info.fileName))
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -435,10 +451,21 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     uploadId: upload?.id || '',
     sheet: sheetName,
     headerRow: headerChoice,
-    columns: columns.map((column) => ({ ...column, name: column.name.trim() })),
-    format,
-    dialect,
-    table: tableName.trim() || undefined,
+    columns: columns.map((column) => ({ index: column.index, type: column.type })),
+    mapping: (targetColumns || []).map((column) => {
+      const mapping = mappingFor(column)
+      const entry: ConvertColumnMapping = { target: column.name, mode: mapping.mode }
+      if (mapping.mode === 'source') entry.sourceIndex = mapping.sourceIndex
+      if (mapping.mode === 'fixed') entry.value = mapping.value ?? ''
+      return entry
+    }),
+    target: {
+      connectionId: targetConnId,
+      database: targetDatabase,
+      schema: targetTable?.schema || '',
+      table: targetTable?.name || '',
+    },
+    format: 'sql',
   })
 
   const start = async () => {
@@ -455,13 +482,13 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
       setBusy(true)
       setBusyLabel('正在生成插入语句…')
       try {
-        const result = await api.convertContent({ ...payloadBase(), format: 'sql', table: tableName.trim() })
+        const result = await api.convertContent(payloadBase())
         setSqlResult({
           content: result.content,
           fileName: result.fileName,
           rowCount: result.rowCount,
-          table: tableName.trim(),
-          dialect,
+          table: result.table || targetTable?.name || '',
+          dialect: result.dialect || targetConn?.driver || '',
         })
       } catch (err) {
         setError(errorText(err))
@@ -473,8 +500,7 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     }
 
     if (mode === 'file') {
-      const info = FORMATS.find((item) => item.value === format)!
-      const fileName = `${preview.fileNameBase || 'converted'}.${info.ext}`
+      const fileName = `${preview.fileNameBase || 'converted'}.sql`
       let target
       try {
         // 必须先在用户手势里弹保存框；取消就什么都不做
@@ -491,10 +517,10 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
         const saved = await writeSaveTarget(target, blob)
         if (target.kind === 'download') {
           setSavedInfo(`已开始下载：${saved}`)
-          toast.ok('已开始下载转换后的文件')
+          toast.ok('已开始下载转换后的 SQL 文件')
         } else {
           setSavedInfo(saved ? `已保存：${saved}` : '文件已保存')
-          toast.ok('转换完成，文件已保存')
+          toast.ok('转换完成，SQL 文件已保存')
         }
       } catch (err) {
         setError(errorText(err))
@@ -510,7 +536,7 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     setBusyLabel('正在准备导入数据…')
     let importedSoFar = 0
     try {
-      const data = await api.convertRows({ ...payloadBase(), table: undefined, format: 'json' })
+      const data = await api.convertRows(payloadBase())
       const total = data.rows.length
       let inserted = 0
       setProgress({ type: 'progress', phase: 'insert', inserted: 0, total, percent: 0 })
@@ -554,20 +580,16 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
   /* ---------------- 派生展示数据 ---------------- */
 
   const sheetHeaderLimit = Math.min(Math.max(uploadSheet?.rowCount || 1, 1), 30)
-  const formatInfo = FORMATS.find((item) => item.value === format)!
-  const hasTargetColumns = Boolean(targetColumns)
   const modeOptions: { value: Mode; title: string; hint: string; disabled?: boolean }[] = [
     {
       value: 'import',
       title: '生成后直接导入数据库',
-      hint: connections.length ? '不保存文件，写入已有表' : '还没有连接，请先在左侧新建连接',
+      hint: connections.length ? '不保存文件，按列映射写入所选目标表' : '还没有连接，请先在左侧新建连接',
       disabled: !connections.length,
     },
-    { value: 'file', title: '生成文件', hint: '弹出保存框，另存为文件' },
+    { value: 'file', title: '生成 SQL 文件', hint: '弹出保存框，另存为 .sql 文件' },
+    { value: 'copy', title: '生成可复制的 SQL 语句', hint: '不保存文件，生成后可直接复制 SQL' },
   ]
-  if (format === 'sql') {
-    modeOptions.push({ value: 'copy', title: '生成可复制数据库插入语句', hint: '不保存文件，生成后可直接复制 SQL' })
-  }
 
   const copySql = async () => {
     if (!sqlResult) return
@@ -583,8 +605,8 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
     <>
       <Modal
         title="导入文件转换"
-        subtitle={`把 Excel / CSV / JSON 转成 SQL、CSV、JSON 或 Excel · 单文件不超过 ${MAX_CONVERT_MB}MB`}
-        width={860}
+        subtitle={`把 Excel / CSV / JSON 转成 SQL 并写入所选目标表 · 单文件不超过 ${MAX_CONVERT_MB}MB`}
+        width={900}
         onClose={close}
         closeOnOverlay={!busy && !uploading}
         footer={
@@ -642,6 +664,91 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
         </div>
 
         <fieldset className="convert-fieldset" disabled={busy || uploading}>
+          <div className="wizard-section">
+            <div className="wizard-title">目标表</div>
+            {!connections.length ? (
+              <div className="designer-hint">还没有数据库连接。请先在左侧新建连接，再回来选择要写入的数据库和目标表。</div>
+            ) : (
+              <>
+                <div className="form-grid">
+                  <div className="field">
+                    <label>连接</label>
+                    <SearchableSelect
+                      dataAction="convert-target-connection"
+                      value={targetConnId}
+                      options={connections.map((conn) => ({ value: conn.id, label: conn.name }))}
+                      disabled={busy || uploading}
+                      title="目标连接"
+                      ariaLabel="目标连接"
+                      onChange={(value) => {
+                        clearResult()
+                        setTargetConnId(value)
+                      }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>数据库</label>
+                    <SearchableSelect
+                      dataAction="convert-target-database"
+                      value={targetDatabase}
+                      options={
+                        targetDatabases.length
+                          ? targetDatabases.map((database) => ({ value: database.name, label: database.name }))
+                          : [{ value: '', label: targetDbLoading ? '正在读取…' : '没有可选的数据库' }]
+                      }
+                      disabled={busy || uploading || targetDbLoading || !targetDatabases.length}
+                      title="目标数据库"
+                      ariaLabel="目标数据库"
+                      onChange={(value) => {
+                        clearResult()
+                        setTargetDatabase(value)
+                      }}
+                    />
+                  </div>
+                  <div className="field span-2">
+                    <label>表</label>
+                    <SearchableSelect
+                      dataAction="convert-target-table"
+                      value={targetTableKey}
+                      options={[
+                        {
+                          value: '',
+                          label: targetTablesLoading
+                            ? '正在读取目标表…'
+                            : targetTables.length
+                              ? '请选择已有表'
+                              : '这个数据库里没有表',
+                        },
+                        ...targetTables.map((table) => ({
+                          value: tableKey(table),
+                          label:
+                            table.schema && table.schema !== targetDatabase
+                              ? `${table.schema}.${table.name}`
+                              : table.name,
+                        })),
+                      ]}
+                      disabled={busy || uploading || targetTablesLoading || !targetTables.length}
+                      title="目标表"
+                      ariaLabel="目标表"
+                      onChange={(value) => {
+                        clearResult()
+                        setTargetTableKey(value)
+                      }}
+                    />
+                  </div>
+                </div>
+                {targetDbError ? <div className="convert-issue">{targetDbError}</div> : null}
+                {targetTablesError ? <div className="convert-issue">{targetTablesError}</div> : null}
+                {targetColumnsError ? <div className="convert-issue">{targetColumnsError}</div> : null}
+                <div className="designer-hint">
+                  {targetTable
+                    ? `将写入 ${targetTable.schema && targetTable.schema !== targetDatabase ? `${targetTable.schema}.` : ''}${targetTable.name}；SQL 方言、表名和列名都按这张表生成。`
+                    : '只写入已存在的表，不会自动建表；生成的 SQL 也会写到这张表。'}
+                </div>
+              </>
+            )}
+          </div>
+
           {upload ? (
             <div className="wizard-section">
               <div className="wizard-title">工作表与表头</div>
@@ -649,25 +756,25 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
                 <div className="field">
                   <label>工作表</label>
                   {upload.sheets.length > 1 ? (
-                    <select
-                      className="select"
-                      data-action="convert-sheet"
+                    <SearchableSelect
+                      dataAction="convert-sheet"
                       value={sheetName}
-                      onChange={(event) => {
+                      options={upload.sheets.map((sheet) => ({
+                        value: sheet.name,
+                        label: `${sheet.name}${sheet.empty ? '（空表）' : `（${sheet.rowCount} 行 × ${sheet.colCount} 列）`}`,
+                        disabled: sheet.empty,
+                      }))}
+                      disabled={busy || uploading}
+                      title="工作表"
+                      ariaLabel="工作表"
+                      onChange={(value) => {
                         clearResult()
-                        setSheetName(event.target.value)
+                        setSheetName(value)
                         setHeaderChoice('auto')
                         setPreview(null)
                         setColumns([])
                       }}
-                    >
-                      {upload.sheets.map((sheet) => (
-                        <option key={sheet.name} value={sheet.name} disabled={sheet.empty}>
-                          {sheet.name}
-                          {sheet.empty ? '（空表）' : `（${sheet.rowCount} 行 × ${sheet.colCount} 列）`}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   ) : (
                     <div className="convert-single-sheet" title={sheetName}>
                       {sheetName || '—'}
@@ -680,34 +787,36 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
                   {uploadSheet?.fixedHeaderRow != null ? (
                     <div className="convert-single-sheet">JSON 字段名（固定第一行）</div>
                   ) : (
-                    <select
-                      className="select"
-                      data-action="convert-header-row"
+                    <SearchableSelect
+                      dataAction="convert-header-row"
                       value={String(headerChoice)}
-                      disabled={!uploadSheet || uploadSheet.empty}
-                      onChange={(event) => {
+                      options={[
+                        {
+                          value: 'auto',
+                          label: `自动识别${
+                            uploadSheet
+                              ? uploadSheet.suggestedHeaderRow > 0
+                                ? `（第 ${uploadSheet.suggestedHeaderRow} 行）`
+                                : '（无表头）'
+                              : ''
+                          }`,
+                        },
+                        { value: '0', label: '无表头（第一行也算数据）' },
+                        ...Array.from({ length: sheetHeaderLimit }, (_, index) => index + 1).map((rowNumber) => ({
+                          value: String(rowNumber),
+                          label: `第 ${rowNumber} 行`,
+                        })),
+                      ]}
+                      disabled={busy || uploading || !uploadSheet || uploadSheet.empty}
+                      title="表头行"
+                      ariaLabel="表头行"
+                      onChange={(value) => {
                         clearResult()
-                        const value = event.target.value
                         setHeaderChoice(value === 'auto' ? 'auto' : Number(value))
                         setPreview(null)
                         setColumns([])
                       }}
-                    >
-                      <option value="auto">
-                        自动识别
-                        {uploadSheet
-                          ? uploadSheet.suggestedHeaderRow > 0
-                            ? `（第 ${uploadSheet.suggestedHeaderRow} 行）`
-                            : '（无表头）'
-                          : ''}
-                      </option>
-                      <option value="0">无表头（第一行也算数据）</option>
-                      {Array.from({ length: sheetHeaderLimit }, (_, index) => index + 1).map((rowNumber) => (
-                        <option key={rowNumber} value={String(rowNumber)}>
-                          第 {rowNumber} 行
-                        </option>
-                      ))}
-                    </select>
+                    />
                   )}
                 </div>
               </div>
@@ -721,7 +830,7 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
 
           {upload ? (
             <div className="wizard-section">
-              <div className="wizard-title">列与预览</div>
+              <div className="wizard-title">文件列与预览</div>
               {previewLoading ? (
                 <div className="convert-busy">
                   <Icon name="spinner" size={13} className="spin" />
@@ -736,63 +845,38 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
                           const setting = columns.find((item) => item.index === column.index)
                           if (!setting) return null
                           return (
-                            <div className={`convert-column ${setting.include ? '' : 'off'}`} key={column.index}>
-                              <label
-                                className="checkbox convert-col-include"
-                                title={column.hasHeader ? '勾选后输出这一列' : '这一列没有表头，默认不勾选；勾选后请填写列名'}
-                              >
-                                <input
-                                  type="checkbox"
-                                  data-action={`convert-column-include-${column.index}`}
-                                  checked={setting.include}
-                                  onChange={(event) => {
-                                    const include = event.target.checked
-                                    setColumns((previous) =>
-                                      previous.map((item) => (item.index === column.index ? { ...item, include } : item)),
-                                    )
-                                  }}
-                                />
-                                <span>{column.hasHeader ? `#${column.index + 1}` : '无表头'}</span>
-                              </label>
-                              <input
-                                className="input"
-                                data-action={`convert-column-name-${column.index}`}
-                                value={setting.name}
-                                placeholder={`col_${column.index + 1}`}
+                            <div className="convert-column" key={column.index}>
+                              <span className="convert-col-index">{column.hasHeader ? `#${column.index + 1}` : '无表头'}</span>
+                              <span
+                                className="convert-col-name"
                                 title={column.hasHeader ? `原表头：${column.sourceName}` : '这一列没有表头'}
-                                onChange={(event) => {
-                                  const name = event.target.value
-                                  setColumns((previous) =>
-                                    previous.map((item) => (item.index === column.index ? { ...item, name } : item)),
-                                  )
-                                }}
-                              />
-                              <select
-                                className="select"
-                                data-action={`convert-column-type-${column.index}`}
+                              >
+                                {column.name}
+                              </span>
+                              <SearchableSelect
+                                dataAction={`convert-column-type-${column.index}`}
                                 value={setting.type}
-                                title="这一列在输出时按什么类型处理"
-                                onChange={(event) => {
-                                  const type = event.target.value as ConvertColumnSettingType
+                                options={COLUMN_TYPES.map((type) => ({
+                                  value: type.value,
+                                  label: type.value === 'auto' ? `自动（${TYPE_LABELS[column.inferredType]}）` : type.label,
+                                }))}
+                                disabled={busy || uploading}
+                                title="这一列在写入前按什么类型读取"
+                                ariaLabel="文件列读取类型"
+                                onChange={(value) => {
+                                  const type = value as ConvertColumnSettingType
                                   setColumns((previous) =>
                                     previous.map((item) => (item.index === column.index ? { ...item, type } : item)),
                                   )
                                 }}
-                              >
-                                {COLUMN_TYPES.map((type) => (
-                                  <option key={type.value} value={type.value}>
-                                    {type.value === 'auto' ? `自动（${TYPE_LABELS[column.inferredType]}）` : type.label}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                             </div>
                           )
                         })}
                       </div>
                       <div className="designer-hint">
-                        无表头的列（例如序号列）默认不勾选；勾选后列名用于 SQL 列名 / 表头 / JSON 字段名。改动列名会立即生效。
+                        这里只决定文件列按什么类型读取；写入的目标列、列名和顺序以目标表为准，在下面「列映射」里设置。
                       </div>
-                      {columnIssue ? <div className="convert-issue">{columnIssue}</div> : null}
                     </>
                   ) : (
                     <div className="designer-hint">这个工作表是空的，没有可转换的数据。</div>
@@ -804,14 +888,9 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
                         <table className="convert-preview">
                           <thead>
                             <tr>
-                              {preview.columns.map((column) => {
-                                const setting = columns.find((item) => item.index === column.index)
-                                return (
-                                  <th key={column.index} className={setting && !setting.include ? 'off' : undefined}>
-                                    {setting?.name || column.name}
-                                  </th>
-                                )
-                              })}
+                              {preview.columns.map((column) => (
+                                <th key={column.index}>{column.name}</th>
+                              ))}
                             </tr>
                           </thead>
                           <tbody>
@@ -842,25 +921,139 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
 
           {upload ? (
             <div className="wizard-section">
-              <div className="wizard-title">目标格式</div>
-              <div className="format-list">
-                {FORMATS.map((item) => (
-                  <button
-                    type="button"
-                    key={item.value}
-                    data-action={`convert-format-${item.value}`}
-                    className={`format-item ${format === item.value ? 'active' : ''}`}
-                    onClick={() => {
-                      clearResult()
-                      setFormat(item.value)
-                    }}
-                  >
-                    {item.label}
-                    <span className="format-ext">.{item.ext}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="designer-hint">{formatInfo.hint}</div>
+              <div className="wizard-title">列映射</div>
+              {!targetTable ? (
+                <div className="designer-hint">请先在上方选择目标连接、数据库和表。</div>
+              ) : targetColumnsLoading ? (
+                <div className="convert-busy">
+                  <Icon name="spinner" size={13} className="spin" />
+                  正在读取目标表的列…
+                </div>
+              ) : targetColumnsError ? (
+                <div className="convert-issue">{targetColumnsError}</div>
+              ) : targetColumns && preview ? (
+                <>
+                  <div className="convert-mapping" data-action="convert-mapping">
+                    {targetColumns.map((column, index) => {
+                      const mapping = mappingFor(column)
+                      const required = isRequiredTargetColumn(column)
+                      const generated = isGeneratedTargetColumn(column)
+                      const autoNow = isAutoNowTargetColumn(column)
+                      const missingRequired =
+                        required &&
+                        !autoNow &&
+                        (mapping.mode === 'omit' || (mapping.mode === 'fixed' && (mapping.value ?? '').trim() === ''))
+                      const selectValue = mapping.mode === 'source' ? `source:${mapping.sourceIndex}` : 'omit'
+                      const fixedValue = mapping.mode === 'fixed' ? mapping.value ?? '' : ''
+                      return (
+                        <div
+                          className={`convert-map-row${missingRequired ? ' missing' : ''}`}
+                          key={column.name}
+                          data-target-column={column.name}
+                        >
+                          <div className="convert-map-target">
+                            <span className="convert-map-name" title={column.name}>
+                              {column.name}
+                            </span>
+                            <span className="convert-map-flags">
+                              {required ? (
+                                <span className="convert-flag req">必填</span>
+                              ) : (
+                                <span className="convert-flag">可省略</span>
+                              )}
+                              {generated ? <span className="convert-flag gen">自动生成，不能写入</span> : null}
+                              {column.default != null ? (
+                                <span className="convert-flag" title={`默认值：${column.default}`}>
+                                  默认 {column.default}
+                                </span>
+                              ) : null}
+                              {autoNow ? (
+                                <span className="convert-flag time" title="时间类型的必填列：留空时默认使用当前时间">
+                                  留空用当前时间
+                                </span>
+                              ) : null}
+                            </span>
+                          </div>
+                          <span
+                            className="convert-map-type"
+                            title={`${column.dataType}${column.comment ? ` · ${column.comment}` : ''}`}
+                          >
+                            {column.dataType}
+                            {column.comment ? ` · ${column.comment}` : ''}
+                          </span>
+                          <SearchableSelect
+                            dataAction={`convert-map-source-${index}`}
+                            value={selectValue}
+                            options={[
+                              {
+                                value: 'omit',
+                                label: autoNow ? '不提供（默认使用当前时间）' : '不提供（默认值 / NULL）',
+                              },
+                              ...preview.columns.map((source) => ({
+                                value: `source:${source.index}`,
+                                label: `文件列 #${source.index + 1} ${source.name}`,
+                              })),
+                            ]}
+                            disabled={busy || generated}
+                            title="选择来源文件列；直接在右侧填写值后以填写的值为准"
+                            ariaLabel={`列 ${column.name} 的来源`}
+                            onChange={(value) => {
+                              clearResult()
+                              if (value.startsWith('source:')) {
+                                updateMapping(column.name, { mode: 'source', sourceIndex: Number(value.slice('source:'.length)) })
+                              } else {
+                                updateMapping(column.name, { mode: 'omit' })
+                              }
+                            }}
+                          />
+                          <input
+                            className="input"
+                            data-action={`convert-map-fixed-${index}`}
+                            data-target-column={column.name}
+                            value={fixedValue}
+                            disabled={busy || generated}
+                            placeholder={
+                              generated
+                                ? '—'
+                                : autoNow
+                                  ? '留空使用当前时间'
+                                  : required
+                                    ? '必填：直接填写或选择文件列'
+                                    : '可选：固定值，留空用默认值'
+                            }
+                            title={
+                              generated
+                                ? '数据库自动生成，不能写入'
+                                : autoNow
+                                  ? '时间类型的必填列：留空时默认使用当前时间'
+                                  : required
+                                    ? '必填列：直接填写固定值，或在左侧选择文件列'
+                                    : '直接填写固定值；留空使用数据库默认值 / NULL，或在左侧选择文件列'
+                            }
+                            onChange={(event) => {
+                              clearResult()
+                              const text = event.target.value
+                              if (text.trim() === '') updateMapping(column.name, { mode: 'omit' })
+                              else updateMapping(column.name, { mode: 'fixed', value: text })
+                            }}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                  {mappingIssue ? (
+                    <div className="convert-issue" data-action="convert-map-issue">
+                      {mappingIssue}
+                    </div>
+                  ) : null}
+                  <div className="designer-hint">
+                    每行对应目标表的一列：右侧输入框可直接填写固定值，左侧可选择文件列（填写值后不再使用文件列）；留空的列使用数据库默认值或
+                    NULL，时间类型的必填列留空时使用当前时间。「必填」列不能为空；生成 SQL 的表名、列名和方言都取自所选目标表。
+                  </div>
+                </>
+              ) : (
+                <div className="designer-hint">选择文件后即可配置列映射。</div>
+              )}
             </div>
           ) : null}
 
@@ -894,149 +1087,8 @@ export function ConvertDialog({ connections, activeConnectionId, onClose, onImpo
                 ))}
               </div>
               <div className="designer-hint">
-                {format === 'sql'
-                  ? 'SQL 目标有三种处理方式；生成后可复制的插入语句只在 SQL 目标下出现。'
-                  : '其他目标格式只提供「直接导入数据库」和「生成文件」两种处理方式。'}
+                表名、列名和 SQL 方言都取自所选目标表；只生成 INSERT，不会自动建表。三种处理方式使用同一份列映射和值。
               </div>
-            </div>
-          ) : null}
-
-          {upload && format === 'sql' && mode !== 'import' ? (
-            <div className="wizard-section">
-              <div className="wizard-title">SQL 选项</div>
-              <div className="form-grid">
-                <div className="field">
-                  <label>SQL 方言</label>
-                  <select
-                    className="select"
-                    data-action="convert-dialect"
-                    value={dialect}
-                    onChange={(event) => setDialect(event.target.value)}
-                  >
-                    {DIALECTS.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>表名</label>
-                  <input
-                    className="input"
-                    data-action="convert-table-name"
-                    value={tableName}
-                    placeholder="例如 exam_body_part"
-                    onChange={(event) => setTableName(event.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="designer-hint">
-                只生成 INSERT 语句，不会自动建表；表名和列名会按所选方言自动加引号。
-              </div>
-            </div>
-          ) : null}
-
-          {upload && mode === 'import' ? (
-            <div className="wizard-section">
-              <div className="wizard-title">导入到已有表</div>
-              {!connections.length ? (
-                <div className="designer-hint">还没有数据库连接。请先在左侧新建连接，再回来使用直接导入。</div>
-              ) : (
-                <>
-                  <div className="form-grid">
-                    <div className="field">
-                      <label>连接</label>
-                      <select
-                        className="select"
-                        data-action="convert-target-connection"
-                        value={targetConnId}
-                        onChange={(event) => setTargetConnId(event.target.value)}
-                      >
-                        {connections.map((conn) => (
-                          <option key={conn.id} value={conn.id}>
-                            {conn.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>数据库</label>
-                      <select
-                        className="select"
-                        data-action="convert-target-database"
-                        value={targetDatabase}
-                        disabled={targetDbLoading || !targetDatabases.length}
-                        onChange={(event) => setTargetDatabase(event.target.value)}
-                      >
-                        {!targetDatabases.length ? (
-                          <option value="">{targetDbLoading ? '正在读取…' : '没有可选的数据库'}</option>
-                        ) : null}
-                        {targetDatabases.map((database) => (
-                          <option key={database.name} value={database.name}>
-                            {database.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field span-2">
-                      <label>表</label>
-                      <select
-                        className="select"
-                        data-action="convert-target-table"
-                        value={targetTableKey}
-                        disabled={targetTablesLoading || !targetTables.length}
-                        onChange={(event) => setTargetTableKey(event.target.value)}
-                      >
-                        <option value="">
-                          {targetTablesLoading ? '正在读取目标表…' : targetTables.length ? '请选择已有表' : '这个数据库里没有表'}
-                        </option>
-                        {targetTables.map((table) => (
-                          <option key={tableKey(table)} value={tableKey(table)}>
-                            {table.schema && table.schema !== targetDatabase ? `${table.schema}.${table.name}` : table.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  {targetDbError ? <div className="convert-issue">{targetDbError}</div> : null}
-                  {targetTablesError ? <div className="convert-issue">{targetTablesError}</div> : null}
-                  {targetColumnsError ? <div className="convert-issue">{targetColumnsError}</div> : null}
-                  {targetTable ? (
-                    <div className="convert-target-info">
-                      {targetColumnsLoading ? (
-                        <span className="designer-hint">正在读取目标表的列…</span>
-                      ) : hasTargetColumns && targetColumns ? (
-                        <>
-                          <div className="import-columns">
-                            {includedColumns.length === 0 ? (
-                              <span className="designer-hint">还没有勾选要导入的列。</span>
-                            ) : (
-                              includedColumns.map((column) => {
-                                const name = column.name.trim()
-                                const exists = targetColumns.some((item) => sameTargetColumn(item.name, name))
-                                return (
-                                  <span
-                                    className={`import-col ${exists ? 'ok' : 'warn'}`}
-                                    key={column.index}
-                                    title={exists ? '目标表里有这一列' : '目标表里没有这一列，导入前请在上面的列设置里改名'}
-                                  >
-                                    {name || '（空）'}
-                                    {exists ? null : <Icon name="warning" size={10} />}
-                                  </span>
-                                )
-                              })
-                            )}
-                          </div>
-                          <div className="designer-hint">
-                            会按上方列名写入所选表；目标表必须已存在，且标黄的列需要先改名。不会自动建表。
-                          </div>
-                        </>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </>
-              )}
             </div>
           ) : null}
 

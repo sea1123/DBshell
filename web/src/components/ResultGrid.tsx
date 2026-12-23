@@ -45,6 +45,84 @@ interface Props {
   onSelectRows?: (rows: number[]) => void
   /** 选中的行变化时通知外层（用于「删除行」按钮） */
   onActiveRowChange?: (rowIndex: number | null) => void
+  /** 拖拽选中的单元格区域（行/列都是当前显示顺序的下标） */
+  cellSelection?: CellSelection | null
+  /** 选中单元格区域变化 */
+  onCellSelectionChange?: (selection: CellSelection | null) => void
+}
+
+/** 用鼠标拖出来的单元格矩形选区：anchor 是按下起点，focus 是当前拖到的位置 */
+export interface CellSelection {
+  anchorRow: number
+  anchorCol: number
+  focusRow: number
+  focusCol: number
+}
+
+export function cellSelectionBounds(selection: CellSelection) {
+  return {
+    top: Math.min(selection.anchorRow, selection.focusRow),
+    bottom: Math.max(selection.anchorRow, selection.focusRow),
+    left: Math.min(selection.anchorCol, selection.focusCol),
+    right: Math.max(selection.anchorCol, selection.focusCol),
+  }
+}
+
+/**
+ * 把单元格选区格式化成可直接粘贴到 Excel 的 TSV。
+ * - rows 是当前显示顺序；rowOrder 是「显示行 → 原始行下标」，用于找 pendingMap 的暂存修改
+ * - pendingInserts 是末尾还没保存的新行
+ * - includeHeader 为 true 时，第一行是选中列的列名（表右上角「复制」按钮用）
+ */
+export function getCellSelectionText({
+  selection,
+  columns,
+  rows,
+  rowOrder,
+  pendingMap,
+  pendingInserts = [],
+  columnLabels,
+  includeHeader = false,
+}: {
+  selection: CellSelection
+  columns: ColumnMeta[]
+  rows: unknown[][]
+  rowOrder?: number[]
+  pendingMap?: Map<string, unknown>
+  pendingInserts?: Array<{ values: Record<string, unknown> }>
+  columnLabels?: string[]
+  includeHeader?: boolean
+}): { text: string; rowCount: number; colCount: number } {
+  const bounds = cellSelectionBounds(selection)
+  const totalRows = rows.length + pendingInserts.length
+  const firstRow = Math.max(0, bounds.top)
+  const lastRow = Math.min(totalRows - 1, bounds.bottom)
+  const firstCol = Math.max(0, bounds.left)
+  const lastCol = Math.min(columns.length - 1, bounds.right)
+  if (lastRow < firstRow || lastCol < firstCol) return { text: '', rowCount: 0, colCount: 0 }
+
+  const lines: string[] = []
+  if (includeHeader) {
+    lines.push(columns.slice(firstCol, lastCol + 1).map((column) => column.name).join('\t'))
+  }
+  for (let displayRow = firstRow; displayRow <= lastRow; displayRow += 1) {
+    const cells: string[] = []
+    for (let colIndex = firstCol; colIndex <= lastCol; colIndex += 1) {
+      let value: unknown
+      if (displayRow < rows.length) {
+        const sourceRow = rowOrder ? (rowOrder[displayRow] ?? displayRow) : displayRow
+        const key = `${sourceRow}:${colIndex}`
+        value = pendingMap?.has(key) ? pendingMap.get(key) : rows[displayRow]?.[colIndex]
+      } else {
+        const insert = pendingInserts[displayRow - rows.length]
+        const columnName = columnLabels?.[colIndex]
+        value = insert && columnName ? insert.values[columnName] : null
+      }
+      cells.push(value === null || value === undefined ? '' : typeof value === 'string' ? value : String(value))
+    }
+    lines.push(cells.join('\t'))
+  }
+  return { text: lines.join('\n'), rowCount: lastRow - firstRow + 1, colCount: lastCol - firstCol + 1 }
 }
 
 const NUMERIC_TEXT = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/
@@ -93,6 +171,8 @@ export function ResultGrid({
   onSetInsertValue,
   selectedRows = [],
   onSelectRows,
+  cellSelection = null,
+  onCellSelectionChange,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -100,7 +180,8 @@ export function ResultGrid({
   /** 表头排序菜单：记录点了哪一列、弹在哪 */
   const [sortMenu, setSortMenu] = useState<{ column: number; x: number; y: number } | null>(null)
   const [active, setActive] = useState<{ row: number; col: number } | null>(null)
-  const [editing, setEditing] = useState<{ row: number; col: number } | null>(null)
+  /** row 用「原始行下标」（行身份）；displayRow 是当前显示顺序里的行位置，取原值要用它 */
+  const [editing, setEditing] = useState<{ row: number; displayRow: number; col: number } | null>(null)
   const [draft, setDraft] = useState('')
   const [draftNull, setDraftNull] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -121,14 +202,36 @@ export function ResultGrid({
     resolved: columnWidth,
     startResize,
     reset: resetWidths,
-  } = useColumnResize(columns.length, (index) => autoWidths[index] ?? MIN_COL_W, { min: 56, max: 900 })
+  // 最小列宽放宽到 24px：表没地方时可以拖得很窄，拖动上限保持不变、随时能再拉宽
+  } = useColumnResize(columns.length, (index) => autoWidths[index] ?? MIN_COL_W, { min: 24, max: 900 })
   const widths = columns.map((_, index) => columnWidth(index))
+  /**
+   * 表格显式宽度 = 行号列 + 所有数据列。
+   * 只用 width:max-content 时浏览器会把表头文字的最小宽度算进去，
+   * 列宽拉到很小（比如 24px）实际也缩不下去；显式给宽度后 table-layout:fixed
+   * 才会真正按 colgroup 的列宽走，剩余空间仍由末尾的填充列吃掉。
+   */
+  const tableWidth = 52 + widths.reduce((sum, width) => sum + width, 0)
 
   /** Shift 连选的锚点（上一次点行号的行） */
   const anchorRowRef = useRef<number | null>(null)
   /** 拖拽连选状态：按下的锚点行 + 是否追加（Ctrl） */
   const dragRef = useRef<{ anchor: number; additive: boolean; moved: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
+  /** 单元格拖选：按下鼠标后移动经过其它格时更新 focus */
+  const cellDragRef = useRef(false)
+  const selectionRef = useRef<CellSelection | null>(cellSelection ?? null)
+  selectionRef.current = cellSelection ?? null
+  const cellSelectionChangeRef = useRef(onCellSelectionChange)
+  cellSelectionChangeRef.current = onCellSelectionChange
+  const applyCellSelection = useCallback((next: CellSelection | null) => {
+    selectionRef.current = next
+    cellSelectionChangeRef.current?.(next)
+  }, [])
+  const selectionRange = useMemo(
+    () => (cellSelection ? cellSelectionBounds(cellSelection) : null),
+    [cellSelection],
+  )
 
   const rangeBetween = useCallback((a: number, b: number) => {
     const from = Math.min(a, b)
@@ -171,6 +274,9 @@ export function ResultGrid({
       if (!onSelectRows || event.button !== 0) return
       // 阻止浏览器默认的文本拖选，否则会选到单元格文字
       event.preventDefault()
+      // 整行选择和单元格选区互斥，避免两套蓝底同时出现
+      cellDragRef.current = false
+      if (selectionRef.current) applyCellSelection(null)
 
       if (event.shiftKey) {
         handleRowNumberClick(rowIndex, event)
@@ -191,7 +297,7 @@ export function ResultGrid({
         onSelectRows([rowIndex])
       }
     },
-    [handleRowNumberClick, onSelectRows, selectedRows],
+    [applyCellSelection, handleRowNumberClick, onSelectRows, selectedRows],
   )
 
   /** 拖到某一行：实时把选择更新成锚点到当前行 */
@@ -213,12 +319,20 @@ export function ResultGrid({
       if (!dragRef.current) return
       dragRef.current = null
       setDragging(false)
+      cellDragRef.current = false
+    }
+    const stopCellDrag = () => {
+      cellDragRef.current = false
     }
     window.addEventListener('mouseup', stop)
+    window.addEventListener('mouseup', stopCellDrag)
     window.addEventListener('blur', stop)
+    window.addEventListener('blur', stopCellDrag)
     return () => {
       window.removeEventListener('mouseup', stop)
+      window.removeEventListener('mouseup', stopCellDrag)
       window.removeEventListener('blur', stop)
+      window.removeEventListener('blur', stopCellDrag)
     }
   }, [])
 
@@ -236,11 +350,59 @@ export function ResultGrid({
     setScrollTop(0)
     setActive(null)
     setEditing(null)
+    cellDragRef.current = false
+    selectionRef.current = null
+    cellSelectionChangeRef.current?.(null)
     if (wrapRef.current) wrapRef.current.scrollTop = 0
   }, [rows, columns])
 
+  /** 按下一格：开始单元格拖选（支持 Shift 从已有锚点扩大选区） */
+  const handleCellMouseDown = useCallback(
+    (displayRow: number, sourceRow: number, colIndex: number, event: React.MouseEvent) => {
+      if (event.button !== 0) return
+      const target = event.target as HTMLElement | null
+      // 编辑中的输入框 / NULL 按钮保留自己的鼠标行为
+      if (target?.closest?.('.cell-editor')) return
+      if (editing && editing.row === sourceRow && editing.col === colIndex) return
+      // 阻止浏览器进入文字选择状态：整块拖选由单元格自己处理
+      event.preventDefault()
+      wrapRef.current?.focus({ preventScroll: true })
+
+      const current = selectionRef.current
+      let next: CellSelection
+      if (event.shiftKey && current) {
+        next = { ...current, focusRow: displayRow, focusCol: colIndex }
+      } else {
+        next = {
+          anchorRow: displayRow,
+          anchorCol: colIndex,
+          focusRow: displayRow,
+          focusCol: colIndex,
+        }
+        // 点方格选择时清掉整行选择
+        if (selectedRows.length) onSelectRows?.([])
+      }
+      cellDragRef.current = true
+      applyCellSelection(next)
+      setActive({ row: sourceRow, col: colIndex })
+    },
+    [applyCellSelection, editing, onSelectRows, selectedRows],
+  )
+
+  /** 拖过其它格：实时更新选区终点 */
+  const handleCellMouseEnter = useCallback(
+    (displayRow: number, colIndex: number) => {
+      if (!cellDragRef.current) return
+      const current = selectionRef.current
+      if (!current) return
+      if (current.focusRow === displayRow && current.focusCol === colIndex) return
+      applyCellSelection({ ...current, focusRow: displayRow, focusCol: colIndex })
+    },
+    [applyCellSelection],
+  )
+
   const beginEdit = useCallback(
-    (rowIndex: number, colIndex: number) => {
+    (displayRowIndex: number, rowIndex: number, colIndex: number) => {
       // 待插入行取本地草稿；已有行取真实值（暂存的修改在 display 上体现，编辑时仍以库里为准重开）
       let value: unknown
       if (rowIndex >= rows.length) {
@@ -251,11 +413,12 @@ export function ResultGrid({
         const pendingKey = `${rowIndex}:${colIndex}`
         value = pendingMap?.has(pendingKey)
           ? pendingMap.get(pendingKey)
-          : rows[rowIndex]?.[colIndex]
+          // rows 是「当前显示顺序」；排序后 displayRowIndex 和原始 rowIndex 不是同一个数
+          : rows[displayRowIndex]?.[colIndex]
       }
       setDraftNull(value === null || value === undefined)
       setDraft(value === null || value === undefined ? '' : typeof value === 'string' ? value : String(value))
-      setEditing({ row: rowIndex, col: colIndex })
+      setEditing({ row: rowIndex, displayRow: displayRowIndex, col: colIndex })
       setActive({ row: rowIndex, col: colIndex })
     },
     [columnLabels, pendingInserts, pendingMap, rows],
@@ -302,7 +465,8 @@ export function ResultGrid({
     }
 
     // 记入「待保存」，不直接落库；保存由外层统一做
-    await onCommitCell(editing.row, editing.col, value, rows[editing.row]?.[editing.col] ?? null)
+    // 乐观锁的旧值同样按显示行取，避免排序后拿成别的行
+    await onCommitCell(editing.row, editing.col, value, rows[editing.displayRow]?.[editing.col] ?? null)
     setEditing(null)
   }, [
     columnLabels,
@@ -331,12 +495,41 @@ export function ResultGrid({
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (editing) return // 编辑中，按键交给输入框
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && active) {
-        const value = rows[active.row]?.[active.col]
-        const text = value === null || value === undefined ? '' : typeof value === 'string' ? value : String(value)
-        void navigator.clipboard.writeText(text)
-        event.preventDefault()
-        return
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        // 多选方格时复制整个选区（不带列名）；只选了一格时也是同样的 TSV 规则
+        let selection = cellSelection
+        if (!selection && active) {
+          const displayRow =
+            active.row >= rows.length
+              ? active.row
+              : rowOrder
+                ? (() => {
+                    const found = rowOrder.indexOf(active.row)
+                    return found >= 0 ? found : active.row
+                  })()
+                : active.row
+          selection = {
+            anchorRow: displayRow,
+            anchorCol: active.col,
+            focusRow: displayRow,
+            focusCol: active.col,
+          }
+        }
+        if (selection) {
+          const { text } = getCellSelectionText({
+            selection,
+            columns,
+            rows,
+            rowOrder,
+            pendingMap,
+            pendingInserts,
+            columnLabels,
+            includeHeader: false,
+          })
+          void navigator.clipboard.writeText(text)
+          event.preventDefault()
+          return
+        }
       }
       if (!active) return
       const move = (dRow: number, dCol: number) => {
@@ -358,7 +551,19 @@ export function ResultGrid({
       else if (event.key === 'PageDown') move(Math.floor(viewportHeight / ROW_H), 0)
       else if (event.key === 'PageUp') move(-Math.floor(viewportHeight / ROW_H), 0)
     },
-    [active, columns.length, editing, rows, total, viewportHeight],
+    [
+      active,
+      cellSelection,
+      columnLabels,
+      columns,
+      editing,
+      pendingInserts,
+      pendingMap,
+      rowOrder,
+      rows,
+      total,
+      viewportHeight,
+    ],
   )
 
   return (
@@ -369,7 +574,7 @@ export function ResultGrid({
       onScroll={(event) => setScrollTop((event.target as HTMLDivElement).scrollTop)}
       onKeyDown={handleKeyDown}
     >
-      <table className={`grid${hasComments ? ' has-col-comments' : ''}`}>
+      <table className={`grid${hasComments ? ' has-col-comments' : ''}`} style={{ width: tableWidth }}>
         <colgroup>
           <col style={{ width: 52 }} />
           {widths.map((width, index) => (
@@ -483,12 +688,21 @@ export function ResultGrid({
                   const pendingKey = `${sourceRow}:${colIndex}`
                   const hasPending = !isNewRow && (pendingMap?.has(pendingKey) ?? false)
                   const shown = hasPending ? formatCell(pendingMap!.get(pendingKey)) : cell
+                  const isCellSelected = Boolean(
+                    selectionRange &&
+                      rowIndex >= selectionRange.top &&
+                      rowIndex <= selectionRange.bottom &&
+                      colIndex >= selectionRange.left &&
+                      colIndex <= selectionRange.right,
+                  )
                   return (
                     <td
                       key={colIndex}
-                      className={`${shown.cls} ${isFocused ? 'focused-cell' : ''} ${isEditing ? 'editing-cell' : ''} ${
-                        hasPending ? 'pending-cell' : ''
-                      }`}
+                      data-row-index={rowIndex}
+                      data-col-index={colIndex}
+                      className={`${shown.cls} ${isFocused ? 'focused-cell' : ''} ${
+                        isEditing ? 'editing-cell' : ''
+                      } ${hasPending ? 'pending-cell' : ''} ${isCellSelected ? 'cell-selected' : ''}`}
                       title={
                         isEditing
                           ? undefined
@@ -504,8 +718,10 @@ export function ResultGrid({
                         setActive({ row: sourceRow, col: colIndex })
                         wrapRef.current?.focus({ preventScroll: true })
                       }}
+                      onMouseDown={(event) => handleCellMouseDown(rowIndex, sourceRow, colIndex, event)}
+                      onMouseEnter={() => handleCellMouseEnter(rowIndex, colIndex)}
                       onDoubleClick={() => {
-                        if (canEdit) beginEdit(sourceRow, colIndex)
+                        if (canEdit) beginEdit(rowIndex, sourceRow, colIndex)
                         else onOpenValue({ column, value: row[colIndex], rowIndex: sourceRow })
                       }}
                     >

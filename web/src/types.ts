@@ -443,8 +443,10 @@ export interface DriverMeta {
   quote: string
   /** 连接表单字段；缺失时前端退回旧的两列固定表单 */
   form?: DriverForm
-  /** 能力标记（query/browse/edit/ddl/users/routines/diagnose/binlog） */
+  /** 能力标记（query/browse/edit/ddl/users/routines/diagnose/binlog/createDatabase/dropDatabase） */
   capabilities?: string[]
+  /** 侧栏里数据库节点的称呼：默认「数据库」；Oracle / 达梦是「模式」 */
+  databaseNoun?: string
   install?: DriverInstall
   installed?: boolean
 }
@@ -486,6 +488,15 @@ export interface QueryTab {
   durationMs?: number
   /** 每次执行自增，用于结果子页签的重置 */
   runSeq: number
+}
+
+/** 已保存查询（本机数据目录 saved-queries.json） */
+export interface SavedQuery {
+  id: string
+  name: string
+  sql: string
+  createdAt: number
+  updatedAt: number
 }
 
 /** 数据库用户（MySQL 是 用户名@主机；PG 只有角色名，host 固定 '%'） */
@@ -765,7 +776,7 @@ export interface RollbackPreviewResult {
 
 export type ConvertColumnType = 'text' | 'number' | 'date'
 export type ConvertColumnSettingType = 'auto' | ConvertColumnType
-export type ConvertFormat = 'sql' | 'csv' | 'json' | 'xlsx'
+export type ConvertFormat = 'sql'
 
 export interface ConvertSheetInfo {
   name: string
@@ -810,9 +821,26 @@ export interface ConvertPreview {
 
 export interface ConvertColumnSetting {
   index: number
-  name: string
   type: ConvertColumnSettingType
-  include: boolean
+}
+
+export type ConvertMappingMode = 'source' | 'fixed' | 'omit'
+
+export interface ConvertColumnMapping {
+  /** 目标表列名（必须和目标表里的列名一致） */
+  target: string
+  mode: ConvertMappingMode
+  /** mode=source 时：文件列的下标（ConvertColumnInfo.index） */
+  sourceIndex?: number
+  /** mode=fixed 时：固定值文本；空字符串按 NULL 处理 */
+  value?: string
+}
+
+export interface ConvertTarget {
+  connectionId: string
+  database: string
+  schema: string
+  table: string
 }
 
 export interface ConvertRunPayload {
@@ -820,7 +848,7 @@ export interface ConvertRunPayload {
   sheet: string
   headerRow: 'auto' | number
   columns: ConvertColumnSetting[]
+  mapping: ConvertColumnMapping[]
+  target: ConvertTarget
   format: ConvertFormat
-  dialect?: string
-  table?: string
 }

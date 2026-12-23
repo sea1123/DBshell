@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import type { PendingEdit, PendingRowChanges, QueryTab, StatementResult } from '../types'
 import { Icon } from './Icon'
 import { TEMPORAL_TYPES, formatNow } from '../temporal'
-import { ResultGrid, copyAsText } from './ResultGrid'
+import { ResultGrid, copyAsText, getCellSelectionText } from './ResultGrid'
+import type { CellSelection } from './ResultGrid'
 import { CopyRowsDialog } from './CopyRowsDialog'
 import { useToast } from './Toast'
 
@@ -92,6 +93,8 @@ export function ResultPane({
   const [activeRow, setActiveRow] = useState<number | null>(null)
   /** 点行号选中的行（可为多行），删除按钮作用于这些行 */
   const [selectedRows, setSelectedRows] = useState<number[]>([])
+  /** 拖拽选中的单元格区域（显示顺序下标） */
+  const [cellSelection, setCellSelection] = useState<CellSelection | null>(null)
   /** 当前排序（点表头选升/降序），换结果集时清空 */
   const [sort, setSort] = useState<{ column: number; direction: 'asc' | 'desc' } | null>(null)
   /** 「复制到表中」弹窗：点击时把选中的行快照下来 */
@@ -112,16 +115,16 @@ export function ResultPane({
 
   /** 失败的语句（多语句脚本「遇错继续」时会攒下多条） */
   const failures = useMemo(() => statements.filter((statement) => statement.status === 'error'), [statements])
-  /** 成功语句的汇总：失败页左栏只显示这一条综合提示 */
-  const successSummary = useMemo(() => {
-    const ok = statements.filter((statement) => statement.status !== 'error')
-    return {
-      okCount: ok.length,
-      affectedRows: ok.reduce((sum, statement) => sum + (statement.affectedRows ?? 0), 0),
-      returnedRows: ok.reduce((sum, statement) => sum + (statement.kind === 'rows' ? statement.rowCount ?? 0 : 0), 0),
-      dataCount: ok.filter((statement) => statement.kind === 'rows').length,
-    }
-  }, [statements])
+  /** 成功的语句（失败页左栏 / 消息页都按「默认摘要、点击展开」展示） */
+  const successes = useMemo(
+    () => statements.map((statement, index) => ({ statement, index })).filter(({ statement }) => statement.status !== 'error'),
+    [statements],
+  )
+  const successCount = successes.length
+  /** 数据结果「结果 N」页签是否存在；存在时失败页保留页签栏，否则只显示分栏内容 */
+  const hasRowResults = useMemo(() => statements.some((statement) => statement.kind === 'rows'), [statements])
+  /** 展开了详细信息的成功语句（键 = 前缀 + 语句下标 + 序号） */
+  const [expandedSuccess, setExpandedSuccess] = useState<string | null>(null)
   /** 展开了完整描述的那条失败（键 = 语句下标 + 序号） */
   const [expandedFailure, setExpandedFailure] = useState<string | null>(null)
   // 结果刷新后如果已经没有失败项，自动退出失败页
@@ -144,9 +147,16 @@ export function ResultPane({
   // 结果变了，之前的行选择就没意义了
   useEffect(() => {
     setSelectedRows([])
+    setCellSelection(null)
     setSort(null)
     setExpandedFailure(null)
+    setExpandedSuccess(null)
   }, [tab.runSeq])
+
+  // 切换「结果 N」页签时，之前结果集里的单元格选区也清掉
+  useEffect(() => {
+    setCellSelection(null)
+  }, [resolvedIndex])
 
   const rows = active?.kind === 'rows' ? active.rows ?? [] : []
   const columns = active?.kind === 'rows' ? active.columns ?? [] : []
@@ -219,6 +229,23 @@ export function ResultPane({
   const copyRows = async () => {
     if (!columns.length) return
     try {
+      // 拖选了单元格区域：只复制选中区域，并带所选列的列名
+      if (cellSelection) {
+        const copied = getCellSelectionText({
+          selection: cellSelection,
+          columns,
+          rows: sorted.rows,
+          rowOrder: sorted.order ?? undefined,
+          pendingMap,
+          pendingInserts: activeInserts,
+          columnLabels: editContext?.columns,
+          includeHeader: true,
+        })
+        if (!copied.rowCount) return
+        await navigator.clipboard.writeText(copied.text)
+        toast.ok(`已复制 ${copied.rowCount} 行 × ${copied.colCount} 列（带列名）`)
+        return
+      }
       // 有行选择就只复制选中的行，没选就复制全部
       if (selectedRows.length) {
         const picked = selectedRows
@@ -365,7 +392,18 @@ export function ResultPane({
   const resultButtons =
     active?.kind === 'rows' ? (
       <>
-        <button className="btn sm" onClick={copyRows} title="复制为 TSV">
+        <button
+          className="btn sm"
+          onClick={copyRows}
+          title={
+            cellSelection
+              ? '复制选中的单元格区域（带列名，可直接粘贴到 Excel）'
+              : selectedRows.length
+                ? `复制选中的 ${selectedRows.length} 行（带列名）`
+                : '复制全部行（带列名）'
+          }
+          data-action="copy-result"
+        >
           <Icon name="copy" size={13} />
           复制
         </button>
@@ -407,8 +445,66 @@ export function ResultPane({
     })
   }
 
+  /** 成功语句条目：汇总一行（第 N 条语句执行成功 / 影响或返回行数 / 耗时），点击展开 SQL 与详情 */
+  const renderSuccessItem = (statement: StatementResult, index: number, keyPrefix: string) => {
+    const key = `${keyPrefix}-${statement.index ?? index}-${index}`
+    const open = expandedSuccess === key
+    const isRows = statement.kind === 'rows'
+    const brief = isRows ? `返回 ${statement.rowCount ?? 0} 行` : `影响 ${statement.affectedRows ?? 0} 行`
+    return (
+      <div className={`success-item ${open ? 'open' : ''}`} key={key} data-action="success-item">
+        <button
+          type="button"
+          className="success-summary"
+          onClick={() => setExpandedSuccess(open ? null : key)}
+          title={open ? '收起详细信息' : '点击查看详细信息'}
+          data-action="toggle-success"
+        >
+          <Icon name="check" size={13} />
+          <span className="success-title">第 {(statement.index ?? index) + 1} 条语句执行成功</span>
+          <span className="success-brief">{brief}</span>
+          <span className="success-time">{statement.elapsedMs}ms</span>
+          <Icon name={open ? 'chevron-up' : 'chevron-down'} size={12} />
+        </button>
+        {open ? (
+          <div className="success-detail">
+            {isRows ? (
+              <div>
+                返回 {statement.rowCount ?? 0} 行 · {(statement.columns ?? []).length} 列
+              </div>
+            ) : (
+              <>
+                <div>
+                  影响行数：<strong>{statement.affectedRows ?? 0}</strong>
+                </div>
+                {statement.insertId ? (
+                  <div>
+                    自增 ID：<span className="mono">{statement.insertId}</span>
+                  </div>
+                ) : null}
+                {statement.info ? (
+                  <div>
+                    服务器消息：<span className="mono">{statement.info}</span>
+                  </div>
+                ) : null}
+              </>
+            )}
+            <pre className="msg-sql">{statement.sql}</pre>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  /** 失败汇总且没有任何数据结果时，顶部的页签栏（失败 23 / 共 25 条语句）与分栏头重复，直接隐藏 */
+  const hideResultHead = !headStart && showFailures && !hasRowResults
+  /** 只有成功或只有失败时不分左右两栏，整个窗口只显示有内容的那一边 */
+  const showSuccessSide = successCount > 0
+  const showFailureSide = failures.length > 0
+
   return (
     <div className="result-pane">
+      {hideResultHead ? null : (
       <div className={`result-head ${headStart ? 'compact-head' : ''}`}>
         {headStart ? (
           <>
@@ -487,6 +583,7 @@ export function ResultPane({
           </>
         )}
       </div>
+      )}
 
       {filterBar}
 
@@ -518,71 +615,69 @@ export function ResultPane({
             <div>大型查询可能需要几秒到几十秒</div>
           </div>
         ) : showFailures ? (
-          <div className="exec-split">
-            <section className="exec-side">
-              <div className="exec-side-head success-head">
-                <Icon name="check" size={13} />
-                成功
-                <span className="badge ok-badge">{successSummary.okCount}</span>
-              </div>
-              <div className="exec-success-wrap">
-                <div className="exec-success-simple">
-                  <div className="exec-success-ok">
-                    <span className="exec-prompt">&gt;</span> OK
-                  </div>
-                  <div className="exec-success-line">
-                    成功 {successSummary.okCount} 条语句 · 影响 {successSummary.affectedRows} 行 · 返回{' '}
-                    {successSummary.returnedRows} 行
-                  </div>
-                  <div className="exec-success-line">查询时间：{response?.elapsedMs ?? 0}ms</div>
-                  {successSummary.dataCount ? (
-                    <div className="exec-success-line exec-success-dim">
-                      另有 {successSummary.dataCount} 个数据结果，可点上方「结果 N」查看
-                    </div>
+          <div className={`exec-split ${showSuccessSide && showFailureSide ? '' : 'single'}`}>
+            {showSuccessSide ? (
+              <section className="exec-side">
+                <div className="exec-side-head success-head">
+                  <Icon name="check" size={13} />
+                  成功
+                  <span className="badge ok-badge">{successCount}</span>
+                  <span className="exec-side-meta">
+                    共 {statements.length} 条语句 · 查询时间 {response?.elapsedMs ?? 0}ms
+                  </span>
+                </div>
+                <div className="success-items">
+                  {successes.map(({ statement, index }) => renderSuccessItem(statement, index, 'split'))}
+                </div>
+              </section>
+            ) : null}
+
+            {showFailureSide ? (
+              <section className="exec-side">
+                <div className="exec-side-head fail-head">
+                  <Icon name="warning" size={13} />
+                  失败
+                  <span className="badge err-badge">{failures.length}</span>
+                  {!showSuccessSide ? (
+                    <span className="exec-side-meta">
+                      共 {statements.length} 条语句 · 查询时间 {response?.elapsedMs ?? 0}ms
+                    </span>
                   ) : null}
                 </div>
-              </div>
-            </section>
-
-            <section className="exec-side">
-              <div className="exec-side-head fail-head">
-                <Icon name="warning" size={13} />
-                失败
-                <span className="badge err-badge">{failures.length}</span>
-              </div>
-              <div className="failure-items">
-                {failures.map((statement, index) => {
-                  const key = `${statement.index}-${index}`
-                  const open = expandedFailure === key
-                  return (
-                    <div className={`failure-item ${open ? 'open' : ''}`} key={key} data-action="failure-item">
-                      <button
-                        type="button"
-                        className="failure-summary"
-                        onClick={() => setExpandedFailure(open ? null : key)}
-                        title={open ? '收起完整描述' : '点击查看完整描述'}
-                        data-action="toggle-failure"
-                      >
-                        <Icon name="warning" size={13} />
-                        <span className="failure-title">第 {(statement.index ?? index) + 1} 条语句执行失败</span>
-                        {statement.error?.code ? <span className="failure-code">{statement.error.code}</span> : null}
-                        <span className="failure-brief">{firstLine(statement.error?.message)}</span>
-                        <span className="failure-time">{statement.elapsedMs}ms</span>
-                        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={12} />
-                      </button>
-                      {open ? (
-                        <div className="failure-detail">
-                          <div>{statement.error?.message}</div>
-                          {statement.error?.detail ? <div className="msg-detail">{statement.error.detail}</div> : null}
-                          {statement.error?.hint ? <div className="msg-detail">提示：{statement.error.hint}</div> : null}
-                          <pre className="msg-sql">{statement.sql}</pre>
-                        </div>
-                      ) : null}
-                    </div>
-                  )
-                })}
-              </div>
-            </section>
+                <div className="failure-items">
+                  {failures.map((statement, index) => {
+                    const key = `${statement.index}-${index}`
+                    const open = expandedFailure === key
+                    return (
+                      <div className={`failure-item ${open ? 'open' : ''}`} key={key} data-action="failure-item">
+                        <button
+                          type="button"
+                          className="failure-summary"
+                          onClick={() => setExpandedFailure(open ? null : key)}
+                          title={open ? '收起完整描述' : '点击查看完整描述'}
+                          data-action="toggle-failure"
+                        >
+                          <Icon name="warning" size={13} />
+                          <span className="failure-title">第 {(statement.index ?? index) + 1} 条语句执行失败</span>
+                          {statement.error?.code ? <span className="failure-code">{statement.error.code}</span> : null}
+                          <span className="failure-brief">{firstLine(statement.error?.message)}</span>
+                          <span className="failure-time">{statement.elapsedMs}ms</span>
+                          <Icon name={open ? 'chevron-up' : 'chevron-down'} size={12} />
+                        </button>
+                        {open ? (
+                          <div className="failure-detail">
+                            <div>{statement.error?.message}</div>
+                            {statement.error?.detail ? <div className="msg-detail">{statement.error.detail}</div> : null}
+                            {statement.error?.hint ? <div className="msg-detail">提示：{statement.error.hint}</div> : null}
+                            <pre className="msg-sql">{statement.sql}</pre>
+                          </div>
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            ) : null}
           </div>
         ) : !response ? (
           <div className="placeholder">
@@ -613,6 +708,8 @@ export function ResultPane({
             pendingMap={pendingMap}
             pendingDeletes={pendingRows.deletes}
             pendingInserts={pendingRows.inserts.filter((row) => row.statementIndex === resolvedIndex)}
+            cellSelection={cellSelection}
+            onCellSelectionChange={setCellSelection}
             onSetInsertValue={onSetRowValue}
             onCommitCell={
               onStageEdit
@@ -625,29 +722,7 @@ export function ResultPane({
           />
         ) : active?.kind === 'command' ? (
           <div className="message-list">
-            <div className="msg-card">
-              <div className="msg-head">
-                <Icon name="check" size={14} />
-                <span>执行成功</span>
-                <span style={{ marginLeft: 'auto', fontFamily: 'var(--mono)', fontSize: 11 }}>{active.elapsedMs}ms</span>
-              </div>
-              <div className="msg-body">
-                影响行数：<strong>{active.affectedRows ?? 0}</strong>
-                {active.insertId ? (
-                  <>
-                    <br />
-                    自增 ID：<span className="mono">{active.insertId}</span>
-                  </>
-                ) : null}
-                {active.info ? (
-                  <>
-                    <br />
-                    服务器消息：<span className="mono">{active.info}</span>
-                  </>
-                ) : null}
-              </div>
-              <pre className="msg-sql">{active.sql}</pre>
-            </div>
+            {renderSuccessItem(active, resolvedIndex, 'message')}
           </div>
         ) : (
           <div className="message-list">

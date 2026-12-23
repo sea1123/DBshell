@@ -12,6 +12,7 @@ import { router as transferRouter } from './routes/transfer.js'
 import { router as convertRouter } from './routes/convert.js'
 import { router as insightRouter } from './routes/insight.js'
 import { router as journalRouter } from './routes/journal.js'
+import { router as savedQueriesRouter } from './routes/saved-queries.js'
 import { closeAllPools } from './pools.js'
 import { closeAllTunnels } from './tunnel.js'
 import { HttpError, normalizeDbError } from './errors.js'
@@ -62,6 +63,7 @@ export function createApp({ webDir = resolveWebDir() } = {}) {
   app.use('/api', convertRouter)
   app.use('/api', insightRouter)
   app.use('/api', journalRouter)
+  app.use('/api', savedQueriesRouter)
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: { message: `接口不存在：${req.method} ${req.originalUrl}` } })

@@ -16,7 +16,7 @@ interface Props {
  * 外加一句兼容系统说明（原生 dialog 版本里本来就有，别丢）。
  * 用渲染进程的弹窗而不是 dialog.showMessageBox，是因为原生弹窗放不下开关和按钮。
  */
-const FALLBACK_VERSION = '0.5.5'
+const FALLBACK_VERSION = '0.5.7'
 
 export function AboutDialog({ onClose }: Props) {
   const toast = useToast()

@@ -201,6 +201,8 @@ async function fetchColumns(pool, schema, table) {
   const result = await request.query(
     `SELECT c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT,
             c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE,
+            COLUMNPROPERTY(OBJECT_ID(@full_name), c.COLUMN_NAME, 'IsIdentity') AS IS_IDENTITY,
+            COLUMNPROPERTY(OBJECT_ID(@full_name), c.COLUMN_NAME, 'IsComputed') AS IS_COMPUTED,
             (SELECT CAST(ep.value AS nvarchar(4000))
                FROM sys.extended_properties ep
                JOIN sys.columns sc ON sc.object_id = ep.major_id AND sc.column_id = ep.minor_id
@@ -222,15 +224,21 @@ async function fetchColumns(pool, schema, table) {
       WHERE c.TABLE_SCHEMA = @schema AND c.TABLE_NAME = @table
       ORDER BY c.ORDINAL_POSITION`,
   )
-  return (result.recordset || []).map((row) => ({
-    name: String(row.COLUMN_NAME),
-    dataType: formatColumnType(row),
-    nullable: String(row.IS_NULLABLE).toUpperCase() === 'YES',
-    default: row.COLUMN_DEFAULT == null ? null : String(row.COLUMN_DEFAULT),
-    key: row.COLUMN_KEY ? String(row.COLUMN_KEY) : undefined,
-    comment: row.COLUMN_COMMENT ? String(row.COLUMN_COMMENT) : undefined,
-    maxLength: row.CHARACTER_MAXIMUM_LENGTH == null ? undefined : Number(row.CHARACTER_MAXIMUM_LENGTH),
-  }))
+  return (result.recordset || []).map((row) => {
+    const extra = [row.IS_IDENTITY ? 'identity' : '', row.IS_COMPUTED ? 'generated' : '']
+      .filter(Boolean)
+      .join(' ')
+    return {
+      name: String(row.COLUMN_NAME),
+      dataType: formatColumnType(row),
+      nullable: String(row.IS_NULLABLE).toUpperCase() === 'YES',
+      default: row.COLUMN_DEFAULT == null ? null : String(row.COLUMN_DEFAULT),
+      key: row.COLUMN_KEY ? String(row.COLUMN_KEY) : undefined,
+      extra: extra || undefined,
+      comment: row.COLUMN_COMMENT ? String(row.COLUMN_COMMENT) : undefined,
+      maxLength: row.CHARACTER_MAXIMUM_LENGTH == null ? undefined : Number(row.CHARACTER_MAXIMUM_LENGTH),
+    }
+  })
 }
 
 async function listIndexes(conn, database, schema, table) {

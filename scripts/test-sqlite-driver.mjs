@@ -147,6 +147,18 @@ try {
     assert.equal(result.kind, 'rows')
     assert.equal(result.rows.length, 4)
   })
+  await check('空表带 target：表头用声明类型而不是 UNKNOWN', async () => {
+    const result = await driver.withClient(conn, 'main', (client) =>
+      driver.runStatement(client, 'SELECT * FROM audit_log', {
+        database: 'main',
+        target: { schema: 'main', table: 'audit_log' },
+      }),
+    )
+    assert.equal(result.kind, 'rows')
+    assert.equal(result.rowCount, 0)
+    assert.deepEqual(result.columns.map((column) => column.name), ['id', 'note'])
+    assert.deepEqual(result.columns.map((column) => column.type), ['INTEGER', 'TEXT'])
+  })
   await check('搜索能命中表和列', async () => {
     const hits = await driver.searchObjects(conn, 'main', 'name')
     assert.ok(hits.some((item) => item.kind === 'table' || item.kind === 'column'))

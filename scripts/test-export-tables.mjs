@@ -89,4 +89,146 @@ check('标识符里的引号被正确转义', () => {
   )
 })
 
+console.log('2. 单表导出指定列')
+check('MySQL 指定列按传入顺序引用', () => {
+  assert.equal(
+    buildExportSelect({
+      driver: 'mysql',
+      database: 'cloud',
+      schema: 'cloud',
+      table: 'orders',
+      where: '',
+      limit: 100,
+      columns: ['id', 'name'],
+    }),
+    'SELECT `id`, `name` FROM `cloud`.`orders` LIMIT 100',
+  )
+})
+check('PostgreSQL 指定列 + WHERE + LIMIT', () => {
+  assert.equal(
+    buildExportSelect({
+      driver: 'postgres',
+      database: 'db',
+      schema: 'public',
+      table: 't',
+      where: 'id > 1',
+      limit: 50,
+      columns: ['id', 'name'],
+    }),
+    'SELECT "id", "name" FROM "public"."t" WHERE id > 1 LIMIT 50',
+  )
+})
+check('SQL Server 指定列时 TOP 仍在列清单前', () => {
+  assert.equal(
+    buildExportSelect({
+      driver: 'mssql',
+      database: 'db',
+      schema: 'dbo',
+      table: 't',
+      where: "name <> 'x'",
+      limit: 20,
+      columns: ['id', 'name'],
+    }),
+    "SELECT TOP (20) [id], [name] FROM [dbo].[t] WHERE name <> 'x'",
+  )
+  assert.equal(
+    buildExportSelect({
+      driver: 'mssql',
+      database: 'db',
+      schema: 'dbo',
+      table: 't',
+      where: '',
+      limit: 0,
+      columns: ['name'],
+    }),
+    'SELECT [name] FROM [dbo].[t]',
+  )
+})
+check('Oracle / 达梦指定列 + ROWNUM', () => {
+  for (const driver of ['oracle', 'dameng']) {
+    assert.equal(
+      buildExportSelect({
+        driver,
+        database: 'HR',
+        schema: 'HR',
+        table: 'T',
+        where: '',
+        limit: 10,
+        columns: ['id', 'name'],
+      }),
+      'SELECT "id", "name" FROM "HR"."T" WHERE ROWNUM <= 10',
+      driver,
+    )
+    assert.equal(
+      buildExportSelect({
+        driver,
+        database: 'HR',
+        schema: 'HR',
+        table: 'T',
+        where: 'A = 1',
+        limit: 10,
+        columns: ['name'],
+      }),
+      'SELECT "name" FROM "HR"."T" WHERE (A = 1) AND ROWNUM <= 10',
+      driver,
+    )
+  }
+})
+check('SQLite 指定列 + WHERE + LIMIT', () => {
+  assert.equal(
+    buildExportSelect({
+      driver: 'sqlite',
+      database: 'main',
+      schema: 'main',
+      table: 'users',
+      where: 'age > 18',
+      limit: 100,
+      columns: ['name', 'id'],
+    }),
+    'SELECT "name", "id" FROM "users" WHERE age > 18 LIMIT 100',
+  )
+})
+check('指定列里的引号被正确转义', () => {
+  assert.equal(
+    buildExportSelect({
+      driver: 'mysql',
+      database: 'db',
+      schema: 'db',
+      table: 't',
+      where: '',
+      limit: 0,
+      columns: ['we`ird'],
+    }),
+    'SELECT `we``ird` FROM `db`.`t`',
+  )
+  assert.equal(
+    buildExportSelect({
+      driver: 'mssql',
+      database: 'db',
+      schema: 'dbo',
+      table: 't',
+      where: '',
+      limit: 0,
+      columns: ['we]ird'],
+    }),
+    'SELECT [we]]ird] FROM [dbo].[t]',
+  )
+})
+check('未传列 / 空数组 / 空白列名回退 SELECT *', () => {
+  for (const columns of [undefined, null, [], ['  ', '']]) {
+    assert.equal(
+      buildExportSelect({
+        driver: 'mysql',
+        database: 'db',
+        schema: 'db',
+        table: 't',
+        where: '',
+        limit: 0,
+        columns,
+      }),
+      'SELECT * FROM `db`.`t`',
+    )
+  }
+})
+
 console.log(`\n全部通过：${passed} 项`)

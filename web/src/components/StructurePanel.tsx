@@ -4,6 +4,7 @@ import { api, ApiError } from '../api'
 import { Icon } from './Icon'
 import { useToast } from './Toast'
 import { ColumnEditor } from './ColumnEditor'
+import { ViewNotesImportDialog } from './ViewNotesImportDialog'
 import { useColumnResize } from '../useColumnResize'
 import {
   readViewAnnotation,
@@ -68,6 +69,7 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [showDdl, setShowDdl] = useState(false)
+  const [notesImportOpen, setNotesImportOpen] = useState(false)
   const annotationKey = viewAnnotationKey(connectionId, database, schema, table)
   const [viewAnnotation, setViewAnnotation] = useState(() => readViewAnnotation(annotationKey))
   const columnHeightKey = `dbshell.structure-columns-height.v1:${connectionId}:${database}:${schema}:${table}`
@@ -253,6 +255,17 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
         <div className="panel-title">
           <Icon name="columns" size={13} />
           列 <span className="panel-count">{detail.columns.length}</span>
+          {detail.type === 'view' ? (
+            <button
+              className="btn xs view-notes-import-open"
+              onClick={() => setNotesImportOpen(true)}
+              title="粘贴 Excel / CSV 或选择文件，批量设置视图列的私有注释"
+              data-action="open-view-notes-import"
+            >
+              <Icon name="upload" size={11} />
+              批量导入注释
+            </button>
+          ) : null}
         </div>
         <div
           className="struct-table-wrap struct-columns-wrap"
@@ -429,6 +442,17 @@ export function StructurePanel({ connectionId, database, schema, table, driver, 
           column={editingColumn}
           onClose={() => setEditingColumn(null)}
           onSaved={() => void reload()}
+        />
+      ) : null}
+      {notesImportOpen && detail.type === 'view' ? (
+        <ViewNotesImportDialog
+          viewName={detail.name}
+          columns={detail.columns.map((column) => column.name)}
+          existing={viewAnnotation.columns ?? {}}
+          onApply={(columns) => {
+            setViewAnnotation(writeViewAnnotation(annotationKey, { columns }))
+          }}
+          onClose={() => setNotesImportOpen(false)}
         />
       ) : null}
     </div>

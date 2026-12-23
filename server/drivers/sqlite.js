@@ -228,16 +228,21 @@ export async function listTables(conn, database) {
 export async function listColumns(conn, database, schema, table) {
   const entry = await openDatabase(conn)
   const rows = dbRows(entry.db, `PRAGMA table_info(${quoteIdent(table)})`)
+  const pkCount = rows.filter((row) => Number(row[5]) > 0).length
   return rows.map((row) => {
     // PRAGMA table_info: cid, name, type, notnull, dflt_value, pk
     const primaryKey = Number(row[5]) > 0
+    const dataType = row[2] ? String(row[2]) : 'ANY'
+    // 单列 INTEGER PRIMARY KEY 是 SQLite 的 rowid 别名，插入时省略会自动生成
+    const integerPrimaryKey = primaryKey && pkCount === 1 && dataType.trim().toLowerCase() === 'integer'
     return {
       name: String(row[1]),
-      dataType: row[2] ? String(row[2]) : 'ANY',
+      dataType,
       // SQLite 的 PRIMARY KEY 列在 PRAGMA 里 notnull=0，但实际不允许 NULL
       nullable: !Number(row[3]) && !primaryKey,
       default: row[4] == null ? null : String(row[4]),
       key: primaryKey ? 'PRI' : undefined,
+      extra: integerPrimaryKey ? 'auto_increment' : undefined,
       maxLength: undefined,
     }
   })
@@ -480,11 +485,46 @@ export async function runStatement(client, sql, { rowLimit = 0, target, database
 
   const set = sets?.[0]
   if (!set) {
+    /*
+     * sql.js 的 db.exec 在查询返回 0 行时不会给出 sets，空表预览会被当成普通 command，
+     * 连表头都没有。表标签页带 target 时用 PRAGMA table_info 补列头（声明类型），返回 0 行结果集。
+     */
+    if (target?.table && client.entry && ['SELECT', 'WITH', 'PRAGMA', 'EXPLAIN'].includes(command)) {
+      let columns = []
+      try {
+        columns = tableInfoRows(client.entry.db, String(target.table)).map((column) => ({
+          name: column.name,
+          type: column.dataType,
+        }))
+      } catch {
+        columns = []
+      }
+      if (columns.length) {
+        return {
+          kind: 'rows',
+          command,
+          columns,
+          rows: [],
+          rowCount: 0,
+          edit: resolveEditContext(client.entry.db, database, target),
+        }
+      }
+    }
     return { kind: 'command', command, affectedRows: undefined, rowCount: 0 }
   }
+  // 表 / 视图数据页带 target 时用声明的列类型；否则空表 / 全 NULL 会被推断成 UNKNOWN
+  let declaredColumns = null
+  if (target?.table && client.entry) {
+    try {
+      declaredColumns = tableInfoRows(client.entry.db, String(target.table))
+    } catch {
+      declaredColumns = null
+    }
+  }
+  const declaredByName = new Map((declaredColumns || []).map((column) => [column.name.toLowerCase(), column]))
   const columns = set.columns.map((name, index) => ({
     name: String(name),
-    type: inferType(set.values, index),
+    type: declaredByName.get(String(name).toLowerCase())?.dataType || inferType(set.values, index),
   }))
   const allRows = set.values.map((row) => row.map(toJsonValue))
   const rows = rowLimit > 0 ? allRows.slice(0, rowLimit) : allRows

@@ -65,7 +65,25 @@ fs.writeFileSync(
 const OUT_FORMAT_OBJECT = 4002
 function makeConnection() {
   return {
-    async execute(sql) {
+    async execute(sql, binds, options) {
+      if (/WHERE 1 = 0/i.test(sql)) {
+        const extended = Boolean(options && options.extendedMetaData)
+        return {
+          rows: [],
+          metaData: extended
+            ? [{ name: 'ID', dbTypeName: 'INT' }, { name: 'NAME', dbTypeName: 'VARCHAR' }]
+            : [{ name: 'ID' }, { name: 'NAME' }],
+        }
+      }
+      if (/object_type\\s*=\\s*'SCH'/i.test(sql)) {
+        return {
+          rows: [
+            { OBJECT_NAME: 'DMHR' },
+            { OBJECT_NAME: 'SYSDBA' },
+            { OBJECT_NAME: 'test' },
+          ],
+        }
+      }
       if (/all_users/i.test(sql)) return { rows: [{ USERNAME: 'DMHR' }, { USERNAME: 'SYSDBA' }] }
       if (/v\\$version/i.test(sql)) return { rows: [{ BANNER: 'DM Database Server 8.1.3' }] }
       if (/USER AS user_name/i.test(sql)) return { rows: [{ USER_NAME: 'SYSDBA' }] }
@@ -79,10 +97,11 @@ function makeConnection() {
       }
       if (/FROM all_tables/i.test(sql)) return { rows: [{ KIND: 'table' }] }
       if (/FROM all_tab_columns/i.test(sql)) {
+        const withComments = /dba_col_comments/i.test(sql)
         return {
           rows: [
-            { COLUMN_NAME: 'ID', DATA_TYPE: 'INT', DATA_LENGTH: 0, DATA_PRECISION: null, DATA_SCALE: null, NULLABLE: 'N', DATA_DEFAULT: null, COLUMN_KEY: 'PRI', COMMENTS: null },
-            { COLUMN_NAME: 'NAME', DATA_TYPE: 'VARCHAR', DATA_LENGTH: 50, DATA_PRECISION: null, DATA_SCALE: null, NULLABLE: 'Y', DATA_DEFAULT: null, COLUMN_KEY: '', COMMENTS: null },
+            { COLUMN_NAME: 'ID', DATA_TYPE: 'INT', DATA_LENGTH: 0, DATA_PRECISION: null, DATA_SCALE: null, NULLABLE: 'N', DATA_DEFAULT: null, COLUMN_KEY: 'PRI', COMMENTS: withComments ? '主键' : null },
+            { COLUMN_NAME: 'NAME', DATA_TYPE: 'VARCHAR', DATA_LENGTH: 50, DATA_PRECISION: null, DATA_SCALE: null, NULLABLE: 'Y', DATA_DEFAULT: null, COLUMN_KEY: '', COMMENTS: withComments ? '名称' : null },
           ],
         }
       }

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Connection, ContentMode, ExportFormat } from '../types'
+import type { ColumnInfo, Connection, ContentMode, ExportFormat } from '../types'
 import { api, ApiError } from '../api'
 import { Modal } from './Modal'
 import { Icon } from './Icon'
 import { TransferProgress } from './TransferProgress'
 import { ContentModePicker } from './ContentModePicker'
+import { SearchableMultiSelect } from './SearchableMultiSelect'
 import { exportJobDetail, exportJobTitle, triggerJobDownload, useExportJob } from '../export-job'
 
 interface Props {
@@ -34,6 +35,11 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
   const [where, setWhere] = useState('')
   const [wholeTable, setWholeTable] = useState(true)
   const [limit, setLimit] = useState('')
+  const [tableColumns, setTableColumns] = useState<ColumnInfo[] | null>(null)
+  const [columnsLoading, setColumnsLoading] = useState(true)
+  const [columnsError, setColumnsError] = useState<string | null>(null)
+  const [columnsReload, setColumnsReload] = useState(0)
+  const [selectedColumns, setSelectedColumns] = useState<string[]>([])
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
@@ -45,6 +51,15 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
   const failed = Boolean(startError || pollError || job?.status === 'error')
   const locked = starting || Boolean(jobId)
   const errorText = startError || pollError || job?.error?.message || ''
+  const schemaName = schema || (conn.driver === 'postgres' ? 'public' : database)
+  const exportsData = format !== 'sql' || contentMode !== 'schema'
+  const subsetColumns =
+    exportsData && tableColumns && selectedColumns.length > 0 && selectedColumns.length < tableColumns.length
+      ? selectedColumns
+      : undefined
+  const noColumnsSelected =
+    exportsData && Boolean(tableColumns && tableColumns.length) && selectedColumns.length === 0
+  const columnsBlocking = exportsData && columnsLoading
 
   useEffect(() => {
     api
@@ -57,6 +72,31 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
   }, [])
 
   useEffect(() => {
+    let cancelled = false
+    setColumnsLoading(true)
+    setColumnsError(null)
+    setTableColumns(null)
+    setSelectedColumns([])
+    api
+      .listColumns(conn.id, database, schemaName, table)
+      .then((result) => {
+        if (cancelled) return
+        const list = result.columns || []
+        setTableColumns(list)
+        setSelectedColumns(list.map((column) => column.name))
+      })
+      .catch((err) => {
+        if (!cancelled) setColumnsError((err as ApiError).message || String(err))
+      })
+      .finally(() => {
+        if (!cancelled) setColumnsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conn.id, database, schemaName, table, columnsReload])
+
+  useEffect(() => {
     if (job?.status === 'done' && downloadedRef.current !== job.id) {
       downloadedRef.current = job.id
       triggerJobDownload(job.id)
@@ -66,6 +106,10 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
   const close = () => {
     if (running) return
     onClose()
+  }
+
+  const setAllColumns = (checked: boolean) => {
+    setSelectedColumns(checked && tableColumns ? tableColumns.map((column) => column.name) : [])
   }
 
   const start = async () => {
@@ -91,6 +135,7 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
         limit: effectiveLimit,
         estimatedRows,
         contentMode: format === 'sql' ? contentMode : undefined,
+        columns: subsetColumns,
       })
       setJobId(created.id)
     } catch (err) {
@@ -121,7 +166,12 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
               保存文件
             </button>
           ) : (
-            <button className="btn primary sm" onClick={start} disabled={running || (locked && !failed)}>
+            <button
+              className="btn primary sm"
+              onClick={start}
+              disabled={running || (locked && !failed) || columnsBlocking || noColumnsSelected}
+              title={columnsBlocking ? '正在读取表列…' : noColumnsSelected ? '至少选择一列导出' : undefined}
+            >
               {running ? <Icon name="spinner" size={13} className="spin" /> : <Icon name="download" size={13} />}
               {running ? '导出中…' : failed ? '重新导出' : '开始导出'}
             </button>
@@ -159,6 +209,86 @@ export function ExportDialog({ conn, database, schema, table, rowCount, onClose 
           hint="只表结构只生成这张表的 CREATE / ALTER / DROP 语句（忽略 WHERE 与最多行数）；只数据只生成 INSERT；表结构 + 数据两者都导出。"
         />
       ) : null}
+
+      <div className="wizard-section export-columns-section" data-action="export-columns-section">
+        <div className="wizard-title">
+          <span>导出列</span>
+          {tableColumns && exportsData ? (
+            <span className="export-columns-count" data-action="export-columns-count">
+              已选 {selectedColumns.length} / {tableColumns.length} 列
+            </span>
+          ) : null}
+        </div>
+        {!exportsData ? (
+          <div className="designer-hint">
+            当前是「只表结构」，不导出表数据，列选择不生效（表结构仍按完整列导出）。切换到「只数据」或
+            「表结构 + 数据」后可以选择导出列。
+          </div>
+        ) : columnsLoading ? (
+          <div className="convert-busy">
+            <Icon name="spinner" size={13} className="spin" />
+            正在读取表列…
+          </div>
+        ) : columnsError ? (
+          <div className="convert-issue export-columns-error">
+            <span>读取列列表失败：{columnsError}；将按全部列导出。</span>
+            <button
+              className="btn xs"
+              data-action="export-columns-retry"
+              onClick={() => setColumnsReload((value) => value + 1)}
+              disabled={locked}
+            >
+              重试
+            </button>
+          </div>
+        ) : tableColumns && tableColumns.length ? (
+          <>
+            <div className="export-columns-picker-row">
+              <SearchableMultiSelect
+                dataAction="export-columns"
+                values={selectedColumns}
+                options={tableColumns.map((column) => ({
+                  value: column.name,
+                  label: column.name,
+                  hint: column.dataType,
+                }))}
+                onChange={setSelectedColumns}
+                disabled={locked}
+                placeholder="请选择要导出的列"
+                title="导出列"
+                ariaLabel="导出列"
+                searchPlaceholder="请输入关键字查询"
+              />
+              <button
+                className="btn xs"
+                data-action="export-columns-all"
+                onClick={() => setAllColumns(true)}
+                disabled={locked || selectedColumns.length === tableColumns.length}
+              >
+                全选
+              </button>
+              <button
+                className="btn xs"
+                data-action="export-columns-none"
+                onClick={() => setAllColumns(false)}
+                disabled={locked || !selectedColumns.length}
+              >
+                清空
+              </button>
+            </div>
+            {selectedColumns.length === 0 ? (
+              <div className="convert-issue" data-action="export-columns-issue">
+                至少选择一列导出
+              </div>
+            ) : null}
+            <div className="designer-hint">
+              默认导出全部列；在导出列下拉框里取消勾选后只导出所选列。SQL 的表结构部分始终按完整表结构导出。
+            </div>
+          </>
+        ) : (
+          <div className="designer-hint">这张表没有可读取的列。</div>
+        )}
+      </div>
 
       <div className="wizard-section">
         <div className="wizard-title">范围</div>

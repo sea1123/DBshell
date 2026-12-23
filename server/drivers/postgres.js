@@ -4,7 +4,7 @@ import { resolveTarget } from '../tunnel.js'
 import { toJsonValue } from '../sql/value.js'
 import { runStatementsInTransaction } from '../sql/transaction.js'
 import { alterTableSql, copyTableSql, createTableSql, quoteString } from '../ddl.js'
-import { BUILTIN_INSTALL, NETWORK_CAPABILITIES, networkForm } from './meta.js'
+import { BUILTIN_INSTALL, CAPABILITY, NETWORK_CAPABILITIES, networkForm } from './meta.js'
 
 export const meta = {
   id: 'postgres',
@@ -13,7 +13,7 @@ export const meta = {
   defaultUser: 'postgres',
   quote: '"',
   form: networkForm({ databasePlaceholder: '例如 postgres，可留空' }),
-  capabilities: NETWORK_CAPABILITIES,
+  capabilities: [...NETWORK_CAPABILITIES, CAPABILITY.CREATE_DATABASE, CAPABILITY.DROP_DATABASE],
   install: BUILTIN_INSTALL,
 }
 
@@ -922,7 +922,9 @@ export async function listColumns(conn, database, schema, table) {
               format_type(a.atttypid, a.atttypmod) AS data_type,
               NOT a.attnotnull AS nullable,
               pg_get_expr(ad.adbin, ad.adrelid) AS default_value,
-              col_description(a.attrelid, a.attnum) AS comment
+              col_description(a.attrelid, a.attnum) AS comment,
+              a.attidentity AS identity_kind,
+              a.attgenerated AS generated_kind
          FROM pg_attribute a
          JOIN pg_class c ON c.oid = a.attrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -943,14 +945,25 @@ export async function listColumns(conn, database, schema, table) {
   ])
 
   const primaryKeys = new Set(pkResult.rows.map((r) => r.name))
-  return columnsResult.rows.map((r) => ({
-    name: r.name,
-    dataType: r.data_type,
-    nullable: Boolean(r.nullable),
-    default: r.default_value ?? null,
-    key: primaryKeys.has(r.name) ? 'PRI' : undefined,
-    comment: r.comment || undefined,
-  }))
+  return columnsResult.rows.map((r) => {
+    // 生成列不能显式写值；GENERATED ALWAYS AS IDENTITY 也不能，BY DEFAULT 可以
+    const extra = r.generated_kind
+      ? 'generated'
+      : r.identity_kind === 'a'
+        ? 'identity_always'
+        : r.identity_kind === 'd'
+          ? 'identity'
+          : undefined
+    return {
+      name: r.name,
+      dataType: r.data_type,
+      nullable: Boolean(r.nullable),
+      default: r.default_value ?? null,
+      key: primaryKeys.has(r.name) ? 'PRI' : undefined,
+      extra,
+      comment: r.comment || undefined,
+    }
+  })
 }
 
 /**

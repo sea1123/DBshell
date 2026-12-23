@@ -22,7 +22,12 @@ export const meta = {
   defaultUser: 'root',
   quote: '`',
   form: networkForm(),
-  capabilities: [...NETWORK_CAPABILITIES, CAPABILITY.BINLOG],
+  capabilities: [
+    ...NETWORK_CAPABILITIES,
+    CAPABILITY.BINLOG,
+    CAPABILITY.CREATE_DATABASE,
+    CAPABILITY.DROP_DATABASE,
+  ],
   install: BUILTIN_INSTALL,
 }
 

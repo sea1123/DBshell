@@ -1,7 +1,7 @@
 # DBShell 会话交接摘要
 
-- 日期：2026-12-17
-- 当前版本：**0.5.5**（已打包，见「本次改动（三十）」）
+- 日期：2026-12-20
+- 当前版本：**0.5.7**（重打见「本次改动（五十四）」）
 - 工作目录：`D:\tool\数据库`
 - 技术栈：Electron 22（Chromium 108）+ React 19 + Vite + Node/Express；MySQL / PostgreSQL
 - 本地验证环境：MySQL 8.0.40 @ 127.0.0.1:3306（root），测试库 `cloud` / `studywords`
@@ -15,9 +15,14 @@
 - 新增**发布工具轻量版启动器**：`release/publisher/DBShell发布工具-0.4.4-轻量版.exe`（约 52 KB，需本机 Node）；
   Electron 版（65 MB）只保留源码，需要时 `npm run dist:publisher` 重新打包（本次改动，未发版，不进安装包）
 - 新增**表头列注释**：列名 / 类型 / 中文注释三行显示
-- 新增**导入文件转换**（顶栏「导入转换」，已打进 2026-12-17 20:31 重打的 0.5.5，见本次改动（三十二））：xlsx/xls/csv/tsv/json
-  选工作表与表头后转成 SQL/CSV/JSON/XLSX；支持直接导入已有表、生成文件（先弹保存框）、
-  生成可复制插入语句（仅 SQL 目标），详见「本次改动（三十一）」
+- 新增**导入文件转换**（顶栏「导入转换」，已打进 2026-12-17 20:31 重打的 0.5.5，见本次改动（三十二））：
+  xlsx/xls/csv/tsv/json 选工作表与表头后**只转成 SQL**；先选目标连接/库/表，按目标表列映射
+  文件列或填写固定值（必填列必须给值），再直接导入已有表、生成 .sql 文件（先弹保存框）或
+  生成可复制插入语句；详见「本次改动（三十三）」
+- 导入文件转换交互更新（未发版，见本次改动（三十五））：**所有下拉框顶部带搜索栏**；列映射
+  右侧输入框直接填固定值（下拉去掉「固定值」选项）；必填时间列留空默认使用当前时间
+- 单表导出向导新增**导出列选择**（未发版，见本次改动（三十六））：默认全选，可按列名筛选 /
+  全选 / 清空；只导出所选列（CSV / JSON / SQL INSERT 等），SQL 表结构仍完整导出
 - 设置 → **数据存储改为只读展示**：数据目录 + 关键文件路径（connections.json / key.bin /
   sql-history.json / audit-log.json / update.json / drivers/ / dbshell-location.json）+
   「打开目录」「复制路径」，不再提供「选择目录 / 保存 / 恢复默认位置」；
@@ -30,12 +35,14 @@
   以及（SQLite 除外）诊断与用户管理（本次改动，未发版）
 - 新增**自动回滚按库实现**：MySQL/MariaDB 用 binlog，Oracle 用 LogMiner，达梦用闪回/LogMiner，
   SQL Server 用 CDC，SQLite 用 `.bak` 整库恢复，PG/TiDB 显示不可用原因与替代方案（本次改动，未发版）
-- 安装包产物：`release/DBShell-0.5.5-setup.exe`（83,563,903 字节，sha256
-  `f2d2e7be9fa36262174c23cba2f7ac3fdcde83e19fb4b8df893e0728f6c00c90`）+ `.blockmap`（88,753 字节）；
-  2026-12-17 20:31 重打（覆盖 16:35 的 0.5.5 包），含导入文件转换（xlsx/xls 读取依赖已打进包）+
-  此前的结构列区高度可调、视图私有注释、标签栏溢出导航与「+」固定；
-  0.5.4 安装包仍在 `release/DBShell-0.5.4-setup.exe`
-- 版本号已同步：`package.json` / `package-lock.json` = 0.5.5；关于弹窗兜底文案 = 0.5.5
+- 安装包产物：`release/DBShell-0.5.7-setup.exe`（83,714,269 字节，sha256
+  `d3de31c62a46c05bf5900c261ea821958830e52a5118f8eb4f25dd4271b13e28`）+ `.blockmap`（88,943 字节，
+  sha256 `182fc97a348849451c42151c1225fa5881341666179b77e06019b52d8f317d27`）；
+  2026-12-20 18:15 重打，含驱动右键菜单按驱动显示、视图私有注释批量导入、Oracle 取列修复、
+  达梦新建用户密码双引号修复、达梦模式列表改为真实 schema（保留大小写）、达梦单独新建 / 删除模式、
+  达梦列注释改用 DBA_COL_COMMENTS、达梦结果集表头类型 / 注释补全、SQLite 空表表头类型，
+  以及此前全部功能；0.5.6 / 0.5.5 / 0.5.4 安装包仍在 `release/`
+- 版本号已同步：`package.json` / `package-lock.json` = 0.5.7；关于弹窗兜底文案 = 0.5.7
 - 更新源已接真实仓库：`https://gitee.com/shallowdream301/dbshell/raw/master/release/latest.json`
   （0.4.1 / 0.4.2 已发布；0.4.3 未发布，直接打成 0.4.4）
 - **本机 `D:\DBshell` 现装 0.5.2**（0.5.5 安装包已产出，待安装/发布）
@@ -1761,3 +1768,761 @@ File System Access API 时只能用浏览器下载（桌面版始终走系统保
     `test-transfer-jobs.mjs`、`verify-transfer-progress.mjs`、`verify-sidebar-copy-rows.mjs`、
     `verify-align-and-storage.mjs`、`scripts/compat-node16.cjs` 全部通过。
 - **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成；版本号仍是 0.5.5。
+
+## 本次改动（三十三，未发版）：导入文件转换只出 SQL + 目标表列映射
+
+需求（2026-12-18）：
+- 只保留其他类型文件（xlsx / xls / xlsm / csv / tsv / json）转换为 SQL，不再输出 CSV / JSON / Excel。
+- 先选目标连接 → 数据库 → 已有表；出现所选表的列映射行，文件列对应目标表列，缺少的必填列可填固定值，
+  其余列可省略（用数据库默认值 / NULL）。最终保留三种处理方式：直接导入、生成 SQL 文件、可复制 SQL 语句。
+- 起因：原先生成 INSERT 只带文件列，目标表 `user_id` 这类无默认值的必填列会报
+  `ER_NO_DEFAULT_FOR_FIELD`，SQL 不能直接导入所选表。
+
+实现：
+- `server/convert.js`：`CONVERT_FORMATS` 只留 `sql`；新增 `isGeneratedTargetColumn` / `isRequiredTargetColumn`；
+  `prepareMappedRows` 校验 `mapping`（`target / mode / sourceIndex / value`）：
+  - 必填列（非空、无默认值、非自增/identity/生成列）没有映射或固定值为空 → 抛 `ConvertError`；
+  - 生成列 / `GENERATED ALWAYS AS IDENTITY` 不允许写值；
+  - 非空列在任意一行算出 NULL → 拒绝并报行号；省略的列不进 INSERT 列清单（数据库用默认值 / NULL）；
+  - 固定值：整数类型在安全范围转 number；MySQL `tinyint(1)` / bit / 非 PG 的 boolean 转 1/0，
+    PostgreSQL 的 boolean 保留 `'true'`/`'false'` 字符串（PG 不接受整数 1/0 作为 boolean 字面量）；
+    其余存字符串（SQL 字面量转义仍交给 writer）；
+  - 源文件列只保留 `{ index, type }`（auto/text/number/date），输出列名 / 顺序以目标表为准；
+  - SQL 表名带库/模式限定（`quoteSqlIdent`）；`convertRowsForImport` 与 `runConversion` 共用同一份映射结果。
+- `server/routes/convert.js`：`/api/convert/run` 改为 async，新增 `resolveRunTarget`：读连接 → 驱动 →
+  `driver.listColumns(conn, database, schema, table)`，SQL 方言取 `conn.driver`；content 响应带
+  `dialect / table / schema`；file / content / rows 三路都要求 `body.target`。
+- `server/transfer.js`：`createWriter` 支持传入预拼好的 `tableRef`，导出 `quoteSqlIdent`。
+- 驱动列元数据：
+  - sqlite `listColumns`：单列 `INTEGER PRIMARY KEY` 标 `extra='auto_increment'`；
+  - postgres `listColumns`：查询 `attidentity / attgenerated` → `identity_always / identity / generated`；
+  - mssql `fetchColumns`：`COLUMNPROPERTY(IsIdentity / IsComputed)` → `identity / generated`；
+  - oracle `fetchColumns`：查询 `identity_column / virtual_column` → `identity / generated`。
+    MySQL 的 `DEFAULT_GENERATED` 时间默认列不是生成列（`\bgenerated\b` 不匹配下划线单词）。
+- `web/src/components/ConvertDialog.tsx` 重做：目标表区块前移并自动加载库/表/列（不再只在「直接导入」时加载）；
+  去掉输出格式、方言、手填表名；处理方式固定三种；文件列只留读取类型；新增「列映射」列表
+  （每行一个目标列：必填 / 可省略 / 默认值 / 自动生成标记；可选不提供 / 固定值 / 文件列 #N），
+  同名列自动映射，必填列缺失时行标黄并禁用按钮；三种处理方式共用同一份 `target + mapping`。
+- `web/src/types.ts`：`ConvertFormat` 只剩 `sql`；`ConvertColumnSetting` 改为 `{ index, type }`；
+  新增 `ConvertColumnMapping` / `ConvertTarget`；`ConvertRunPayload` 带 `target + mapping`。
+- `web/src/styles.css`：`.convert-column` 改为 下标 + 列名 + 类型；新增 `.convert-mapping` /
+  `.convert-map-*` / `.convert-flag` 样式。
+- 测试脚本同步：`test-file-convert.mjs`、`verify-file-convert-ui.mjs` 按新交互重写；
+  `verify-packaged-convert.mjs` 改为先建临时 SQLite 目标连接再生成并执行 SQL；`compat-node16.cjs` 传新映射参数。
+
+验证（2026-12-18）：
+- `npx tsc --noEmit`、`npm run build` 通过。
+- `node scripts/test-file-convert.mjs` 全部通过：xlsx / xls / csv / json 解析、目标表列映射多方言 SQL、
+  固定值与省略列、必填列 / 生成列 / 非空列 NULL 行校验、接口 content / file / rows、
+  生成的 SQL 在 SQLite 上直接执行写回目标表（100 行、固定值、默认值、前导零）、错误路径。
+- `node scripts/verify-file-convert-ui.mjs` 全部通过：无连接 / 仅 SQL / 无格式与手填方言入口、
+  目标表列映射（必填标出、同名列自动映射、固定值 7 后按钮可用）、直接导入 100 行
+  （`user_id=7`、`created_at` 默认值、`048` 保留）、复制 SQL 再执行 100 行、模拟保存 .sql 与取消。
+- 相关回归：`test-sqlite-driver.mjs` / `test-sql-content.mjs` / `test-mssql-driver.mjs` /
+  `test-oracle-driver.mjs` / `test-pg-column-comments.mjs` 全过；
+  `ELECTRON_RUN_AS_NODE=1 electron scripts/compat-node16.cjs` → `NODE16-OK`。
+- 未重新打包、未发 Gitee；`release/latest.json` 未更新。
+
+## 本次改动（三十四，0.5.6 打包）：打 0.5.6 安装包
+
+用户要求「打包成 0.5.6」：
+- 版本号同步：`package.json` / `package-lock.json` → 0.5.6；`AboutDialog.tsx` 的
+  `FALLBACK_VERSION` → `0.5.6`。
+- 打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`
+  （`npm run build` + `electron-builder --win nsis`）。
+- 产物（2026-12-18 00:29）：
+  - `release/DBShell-0.5.6-setup.exe`（83,566,926 字节，sha256
+    `f70a3758c7e811f8a7f3f862744e094b9dbb38ebff575b62e36cee654d9aa707`）
+  - `release/DBShell-0.5.6-setup.exe.blockmap`（88,741 字节，sha256
+    `e293058df52e3122ecedc6aa379bf1b6f7a8c8cc9fdb9ffdd68774b9a7bd7962`）
+- 打包核对：`release/win-unpacked/resources/app/package.json` 版本 0.5.6；包内
+  `dist/assets/index-BhKdFkIB.js`（976,900 字节）与 `index-DWRpPSks.css`（80,224 字节）和工作区一致；
+  包内 `server/convert.js` 含新的目标表映射校验代码，`node_modules/xlsx` 存在。
+- 验证：
+  - `node scripts/verify-packaged-convert.mjs`：9 项全过（打包版服务创建临时 SQLite 目标连接、
+    上传/预览 xlsx、按目标表列映射生成 SQL、生成的 SQL 直接执行进目标表、页面入口/弹窗/preload 保存桥）。
+  - `node scripts/verify-packaged-multi-db.mjs`：11 项全过。
+  - 打包前已跑过 `npx tsc --noEmit`、`npm run build`、`test-file-convert.mjs`、
+    `verify-file-convert-ui.mjs`（见本次改动（三十三））。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成；版本号已更新到 0.5.6。
+
+## 本次改动（三十五，未发版）：导入转换下拉搜索 + 列映射直接填写 / 时间默认当前时间
+
+需求（2026-12-18）：
+- 导入转换里的所有选择下拉框顶部加搜索栏，数据太多时不好找。
+- 列映射去掉下拉框里的「固定值」选项，右侧输入框可直接填写；不填用默认值；必填项不能为空；
+  时间列不填默认使用当前时间。
+
+实现：
+- 新增 `web/src/components/SearchableSelect.tsx`：触发器按钮 + portal 到 body 的菜单，菜单顶部是
+  搜索框（「请输入关键字查询」，按关键字过滤选项），支持键盘 ↑↓ / Enter、Esc 只关下拉框不关弹窗、
+  点击外部关闭、滚动 / 缩放重新定位、空间不够时向上展开；触发器带 `data-value`，菜单 / 搜索框 /
+  选项分别带 `data-action` 的 `-menu` / `-search` / `-option`（测试用）。
+  `web/src/styles.css` 新增 `.searchable-select-*` 样式和 `.convert-flag.time`。
+- `web/src/components/ConvertDialog.tsx`：目标连接 / 数据库 / 表、工作表、表头行、文件列读取类型、
+  列映射来源这些 `<select>` 全部换成 `SearchableSelect`。
+- 列映射交互：下拉框只剩「不提供（默认值 / NULL）/ 文件列」；右侧 input 始终可填（自动生成列除外），
+  填值即 `mode:'fixed'`（覆盖文件列），清空回到 `omit`；选文件列会清掉填写值。必填列仍缺值时标黄、
+  禁用开始按钮，服务端仍返回 400；必填时间列留空不算缺失，显示「留空用当前时间」标记、下拉显示
+  「不提供（默认使用当前时间）」。提示文案改为「请选择文件列或直接填写值」。
+- `server/convert.js`：新增 `isTemporalTargetColumn` / `isAutoNowTargetColumn` / `currentTimeText`；
+  `prepareMappedRows` 对必填时间列（omit 或 fixed 空白）自动填当前时间：date 只给日期、time 只给时间、
+  其余给 `YYYY-MM-DD HH:MM:SS`；SQL 生成与 `convertRowsForImport` 共用同一份结果。有默认值的非必填
+  时间列仍可省略（保留 DB 默认值）。接口参数不变，`mode:'fixed'` 继续兼容。
+- 测试：
+  - `scripts/test-file-convert.mjs` 增加必填时间列自动当前时间（SQL / rows）与时间类型识别用例。
+  - `scripts/verify-file-convert-ui.mjs` 改用 SearchableSelect 交互，临时 SQLite 加 12 张额外表和必填
+    `synced_at DATETIME` 列；覆盖工作表 / 目标表 / 列映射搜索、所有下拉都有搜索栏、Esc 不关弹窗、
+    映射下拉没有「固定值」选项、必填列清空后重新标黄、必填时间列留空自动写入当前时间
+    （直接导入 / 复制 SQL / 保存文件均校验）。
+
+验证（2026-12-18）：
+- `npx tsc --noEmit`、`npm run build` 通过。
+- `node scripts/test-file-convert.mjs` 全部通过。
+- `node scripts/verify-file-convert-ui.mjs` 全部通过（截图 `shots/verify-file-convert-*.png`）。
+- `node scripts/test-sql-content.mjs` 通过（11 项）；`compat-node16.cjs` → `NODE16-OK`。
+- **未重新打包、未发 Gitee**：`release/latest.json` 未更新，版本号仍 0.5.6。
+
+## 本次改动（三十六，未发版）：单表导出向导「导出列」选择
+
+需求（2026-12-18）：导出表数据时可以指定导出哪些列。
+
+实现：
+- `web/src/components/SearchableMultiSelect.tsx`（新增）：可搜索多选下拉。触发器（`.searchable-multi-trigger`）
+  显示已选列标签（带 × 移除，最多显示 2 个、其余 +N），下拉菜单 portal 到 body，顶部「请输入关键字查询」
+  搜索栏，选项右侧显示类型 + 勾选标记，点击选项切换勾选且不收起，支持键盘 ↑↓ / Enter；
+  Esc 在捕获阶段只关下拉框、不关弹窗；`data-action` 派生 `-menu` / `-search` / `-option`，触发器 `data-value`
+  为逗号分隔的已选值。
+- `web/src/components/ExportDialog.tsx`：新增「导出列」区块（`.export-columns-section`）。
+  打开弹窗时走 `api.listColumns` 读取目标表列（带 loading / 失败重试，失败时提示按全部列导出）；
+  默认全选，导出列用多选下拉框，右侧保留「全选」「清空」按钮，标题旁显示已选 N / M 列计数；
+  触发器内不再放筛选输入框 / 放大镜图标；一列都没选时提示「至少选择一列导出」并禁用开始导出按钮；
+  导出中 / 任务锁定后控件禁用。
+  仅当导出数据时生效（`format !== 'sql' || contentMode !== 'schema'`），只导出部分列时
+  `POST /api/export/jobs` 带 `columns: string[]`；全选或列读取失败时不带（后端 `SELECT *`）。
+  SQL「只表结构」模式显示说明「列选择不生效（表结构仍按完整列导出）」；「表结构 + 数据」模式
+  只按所选列导出 INSERT，表结构部分仍导出完整 CREATE / DROP。
+- `server/routes/transfer.js`：
+  - `buildExportSelect({ ..., columns })` 支持列清单：按方言（MySQL 反引号 / PG 与 Oracle 双引号 /
+    MSSQL 方括号 / SQLite 双引号）引用所选列并保持传入顺序；未传 / 空数组回退 `SELECT *`；
+    MSSQL 的 `TOP` 仍在列清单之前，Oracle / 达梦 ROWNUM 逻辑不变。
+  - 新增 `normalizeExportColumns`（去空去重，空数组 400）、`resolveExportColumns`（用
+    `driver.listColumns` 校验列都在目标表里，不存在的列返回 400）；
+    `POST /api/export/jobs`（单表任务）与旧 `GET /api/export?columns=JSON数组或逗号分隔`
+    都支持指定列。
+- `web/src/api.ts`：`startExportJob` 载荷加 `columns?: string[]`；`exportUrl` 也支持 `columns`。
+- `web/src/styles.css`：新增 `.searchable-multi-*` 样式（标签、移除按钮、下拉选项勾选 / 类型）和
+  `.export-columns-picker-row` 行布局；移除旧的导出列网格 / 筛选栏样式。
+- 测试：
+  - `scripts/test-export-tables.mjs`：新增 7 项指定列 SQL 生成测试（6 种方言、引号转义、回退 `*`）。
+  - `scripts/test-transfer-jobs.mjs`：新增指定列 CSV / SQL（表结构完整 + INSERT 只含所选列）、
+    不存在列 400、空数组 400、旧 GET 接口指定列。
+  - `scripts/verify-transfer-progress.mjs`：单表导出向导验证多选下拉触发器显示已选列标签、默认全选、
+    打开下拉有搜索栏且可筛选、点选项切换勾选不收起、标签 × 移除、清空列禁用开始导出、全选、
+    只表结构模式提示、请求体带 `columns:['name']`；截图 `shots/verify-export-columns.png` /
+    `shots/verify-export-columns-menu.png`。
+
+验证（2026-12-18）：
+- `npx tsc --noEmit`、`npm run build` 通过。
+- `node scripts/test-export-tables.mjs` 全部通过（14 项）。
+- `node scripts/test-transfer-jobs.mjs` 全部通过。
+- `node scripts/verify-transfer-progress.mjs` 全部通过。
+- **未重新打包、未发 Gitee**：`release/latest.json` 未更新，版本号仍 0.5.6。
+
+## 本次改动（三十七，0.5.6 重打包）：重打 0.5.6 安装包
+
+用户要求「打包成 0.5.6」：
+- 版本号保持 0.5.6（`package.json` / `package-lock.json` / `AboutDialog.tsx` 兜底文案已是 0.5.6）。
+- 打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`
+  （`npm run build` + `electron-builder --win nsis`）。
+- 产物（2026-12-18 12:38）：
+  - `release/DBShell-0.5.6-setup.exe`（83,571,016 字节，sha256
+    `7c299102ca6cf91ce9a4702b120eb261832ca7762e11bbd402ddd1ba7007ab98`）
+  - `release/DBShell-0.5.6-setup.exe.blockmap`（88,818 字节，sha256
+    `25ab52d5bd79e0222d81a3fb633f414b984ccd78da3aea06acf9c0b2c2f83cb1`）
+  - `release/latest.yml` 由 electron-builder 更新到 0.5.6（size 83,571,016）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.6；内嵌
+  `dist/assets/index-CIr65qY4.css` / `index-DjgQ99R3.js` 与工作区 `dist/` 哈希一致；
+  包内 `server/routes/transfer.js` 含 `normalizeExportColumns` / `resolveExportColumns`，
+  打包 JS 含 `SearchableMultiSelect` 文案与 `searchable-multi-chip` 样式。
+- 验证：`node scripts/verify-packaged-convert.mjs` 9 项通过；
+  `node scripts/verify-packaged-multi-db.mjs` 11 项通过。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成；版本号仍 0.5.6。
+
+## 本次改动（三十八，未发版）：排序编辑修复 + 已保存查询 + 更窄列宽
+
+需求（2026-12-18 晚）：
+1. 修复「SQL 导进来的数据有值，双击修改却变成 0」；
+2. 查询页新增「保存查询」按钮和「已保存查询」查看 / 选择入口；
+3. 数据表列宽允许缩得更小，同时保留放大的空间。
+
+1. **排序后双击编辑取错行（修复 bug 的根因）**
+   - 复现：表头按 `ctime` 降序排序后，显示行位置和原始行下标不同；`ResultGrid.beginEdit` 用
+     `sourceRow`（原始行下标）去索引已排序的 `rows`，于是双击第 N 行编辑时输入框里预填的是
+     另一行的值（截图里是旧行的 `0`）；保存时的乐观锁旧值也拿错。
+   - 修复：`ResultGrid` 的编辑状态新增 `displayRow`（显示行位置，取原值/旧值用它），
+     `rowIndex`/`sourceRow` 继续只做行身份（选中、暂存 key、写回定位）。`beginEdit(displayRowIndex,
+     rowIndex, colIndex)`，`commitEdit` 的 original 改用 `rows[editing.displayRow]`。
+   - 测试：新增 `scripts/verify-grid-edit-sort.mjs`（临时 SQLite，3 行数据按 ctime 降序后顺序反转，
+     双击第 1 行输入框必须是本行 `code-3` 而不是第 3 行的 `0`，改完保存写回 id=3）。
+
+2. **查询页保存 / 已保存查询**
+   - 服务端新增 `server/saved-queries.js`（数据目录 `saved-queries.json`，纯本机文件，不放业务库）+
+     `server/routes/saved-queries.js`（挂 `/api`）：`GET /api/saved-queries`、`POST /api/saved-queries`
+     （`{ name, sql, overwrite? }`，同名不带 overwrite 返回 409 + `code:'SAVED_QUERY_EXISTS'`）、
+     `DELETE /api/saved-queries/:id`；名称最长 100 字、SQL 不能为空、最多留 500 条。
+     `server/routes/journal.js` 的 `/api/data-dir` 关键文件加 `savedQueries`，设置 → 数据存储列出该文件。
+   - 前端 `web/src/components/SavedQueriesDialogs.tsx`：
+     - `SaveQueryDialog`：输入名称保存当前 SQL；输入同名时提示并显示「覆盖保存」；显示当前 SQL 预览；
+     - `SavedQueriesDialog`：搜索名称/SQL、查看列表（名称、SQL 预览、更新时间/行数）、载入、删除（确认）。
+     - `App.tsx` 查询页工具栏新增「保存查询」「已保存查询」按钮（空 SQL 禁用保存）；保存/载入后
+       标签标题改成查询名。
+   - `web/src/types.ts` 新增 `SavedQuery`；`api.ts` 新增三个接口；`styles.css` 新增 `.saved-query-*` 样式。
+   - 测试：新增 `scripts/verify-saved-queries.mjs`（保存、同名覆盖、搜索、载入回编辑器、删除、刷新后仍在）。
+
+3. **列宽最小 24px**
+   - `ResultGrid` 的 `useColumnResize` 由 `min:56` 改为 `min:24`（max 仍 900）；同时发现只改 min
+     实际缩不动：`.grid` 的 `width:max-content` 会被表头文字的最小宽度撑住。现在 `<table>` 显式设置
+     `style={{ width: tableWidth }}`（52 + 各行号列宽之和），`min-width:100%` 仍由 CSS 负责，
+     末尾填充列吃掉剩余宽度；列头/单元格都能真正缩到 24px，拉宽上限不变，双击仍恢复自动宽度。
+   - 测试：新增 `scripts/verify-column-min-width.mjs`（往左拖到 24px、表头/单元格同步 24px、
+     往右拖到 900px、双击恢复 92px）。
+
+验证（2026-12-18）：
+- `npx tsc --noEmit`、`npm run build` 通过（构建产物 `index-Cvec0y1h.js` / `index-BaEeU8jG.css`）。
+- `node scripts/verify-grid-edit-sort.mjs`、`verify-saved-queries.mjs`、`verify-column-min-width.mjs`、
+  `verify-table-all-rows.mjs`、`verify-align-and-storage.mjs` 全部通过。
+- 已重打包进 0.5.6 安装包（见本次改动（三十九））；仍未发 Gitee，`release/latest.json` 未更新。
+
+## 本次改动（三十九，0.5.6 重打包）：把本次改动打进 0.5.6
+
+用户要求「打包0.5.6」：
+- 版本号保持 0.5.6；打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-18 20:45）：
+  - `release/DBShell-0.5.6-setup.exe`（83,574,469 字节，sha256
+    `2775fc1e02dd7a17bd309643a83973a13b755c9d5b3873f433b28c93ce15e2e7`）
+  - `release/DBShell-0.5.6-setup.exe.blockmap`（88,819 字节，sha256
+    `e6ba3c4b27e825fcb68dab59a7e3a23c26ed39a1f21f1496d7800a364e4ac8b5`）
+  - `release/latest.yml` 更新为 0.5.6（size 83,574,469）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.6；内嵌
+  `dist/assets/index-BaEeU8jG.css` / `index-Cvec0y1h.js` 与工作区 `dist/` 一致；
+  包内含 `server/routes/saved-queries.js` 与 `server/app.js` 的 saved-queries 路由。
+- 包含内容：本次改动（三十八）的排序后编辑取值修复、查询页「保存查询 / 已保存查询」、
+  数据表列宽最小 24px，以及此前 0.5.6 的全部功能（各三十五~三十七）。
+- 验证：`node scripts/verify-packaged-multi-db.mjs` 11 项通过、
+  `node scripts/verify-packaged-convert.mjs` 9 项通过。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成。
+
+## 本次改动（四十六，0.5.7 打包）：打包 0.5.7
+
+用户要求「打包为0.5.7」：
+- 版本号同步：`package.json` / `package-lock.json` → 0.5.7；`AboutDialog.tsx` 的
+  `FALLBACK_VERSION` → `0.5.7`；`AGENTS.md` 当前版本 → 0.5.7。打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-20 15:47）：
+  - `release/DBShell-0.5.7-setup.exe`（83,712,405 字节，sha256
+    `fdb6bc7a04b5c4eea6bdc7a185a9a71ba8878ac20fac470a10c91ec001ba84c1`）
+  - `release/DBShell-0.5.7-setup.exe.blockmap`（88,846 字节，sha256
+    `914e1ab8106ed3acf83ec904a4062bde20e29b998633c4a17aaeb55ad0791c0f`）
+  - `release/latest.yml` 更新为 0.5.7（size 83,712,405，releaseDate 2026-12-20T07:47:23.419Z）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.7；内嵌
+  `dist/assets/index-D7U-1n7z.js` / `index-eUjbOvJ7.css` / `xlsx-BN1j4uYL.js` 与工作区 `dist/` 一致；
+  包内 `server/drivers/oracle.js` 含 `all_tab_cols` 修复、`server/drivers/meta.js` 含 `CREATE_DATABASE`，
+  JS 含视图私有注释导入入口。
+- 包含内容：驱动右键菜单按驱动显示（达梦 / Oracle / TiDB，本次改动四十四）、视图私有注释批量导入
+  （四十二）、Oracle `all_tab_columns.virtual_column` 取列修复（四十五），以及此前 0.5.6 的全部功能。
+- 验证：`npx tsc --noEmit`、`npm run build` 通过；`node scripts/verify-packaged-multi-db.mjs` 11 项通过、
+  `node scripts/verify-packaged-convert.mjs` 9 项通过、
+  `DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe node scripts/verify-update-electron.mjs` 通过。
+- 同步重建发布工具 0.5.7：`release/publisher/DBShell发布工具-0.5.7-轻量版.exe`（53,760 字节）与
+  `release/publisher/DBShell发布工具-0.5.7.exe`；`verify-publisher-launcher.mjs` / `verify-publisher-exe.mjs` 通过。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成（仍为旧版本，待发版时生成）。
+
+## 本次改动（四十，未发版）：表格单元格拖选 + 复制选区
+
+需求（2026-12-19）：像 Navicat 一样，在数据格上按住鼠标拖动可以多选方格（现在只能选中文字）；
+多选后 `Ctrl+C` 复制选中的内容，点表右上角「复制」按钮复制带列名的内容。
+
+- `ResultGrid.tsx`：
+  - 新增 `CellSelection`（`anchorRow/anchorCol/focusRow/focusCol`，按当前显示顺序的行列下标）+
+    `cellSelectionBounds`；鼠标按下数据格开始拖选、经过其它格实时更新矩形，`Shift+点击` 从已有锚点扩大选区；
+    点行号选整行时清掉单元格选区、开始选方格时清掉整行选中，两套高亮不并存。
+  - 单元格 `mousedown` 调用 `preventDefault()`，CSS 给 `.grid tbody td` 设 `user-select:none`
+    （`.editing-cell` 保留文本选择），拖动不再触发浏览器文字选择。
+  - 单元格增加 `cell-selected` 蓝底高亮（覆盖 hover / 暂存 / 待插入行底色，待删除行仍按原优先级）；
+    同时给 `td` 加 `data-row-index` / `data-col-index` 方便测试。
+  - 新增导出 `getCellSelectionText(...)`：把选区格式化为 TSV，按显示行取 `rows`、用 `rowOrder` 找暂存
+    `pendingMap` 的原始行 key，末尾待插入行取 `pendingInserts`；`includeHeader` 控制第一行是否带所选列的列名。
+  - 表格 `Ctrl+C` 改为复制选区（不带列名）；没有选区时仍回退到当前焦点格（并修正排序后取错行的问题）。
+- `ResultPane.tsx`：
+  - 新增 `cellSelection` 状态并传给 `ResultGrid`，切结果 / 换结果页签时清空。
+  - 右上角「复制」按钮（新增 `data-action="copy-result"`）：有多选方格时只复制选中区域并带所选列列名；
+    没选方格时保持原逻辑（选中的行 / 全部行，带全部列名）。提示文案区分「带列名」。
+- `styles.css`：新增 `.grid tbody td` 的 `user-select:none`、`.cell-selected` / hover / pending / 待插入行组合样式。
+- 测试：新增 `scripts/verify-cell-selection.mjs`（临时 SQLite + 临时服务）：拖选 3×2、无文字选区、蓝色底色、
+  Ctrl+C 不带列名、按钮复制带列名、单击 / Shift 扩选、点行号互斥、排序后按显示行复制。
+
+验证（2026-12-19）：
+- `npx tsc --noEmit`、`npm run build` 通过（`index-C00h_5_r.js` / `index-BU1AEv3t.css`）。
+- `node scripts/verify-cell-selection.mjs`、`verify-grid-edit-sort.mjs`、`verify-column-min-width.mjs` 通过。
+- 已重新打包进 0.5.6（见本次改动（四十一））；`release/latest.json` 未更新。
+
+## 本次改动（四十一，0.5.6 重打包）：把单元格拖选打进 0.5.6
+
+用户要求「打包0.5.6」：
+- 版本号保持 0.5.6；打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-19 09:52）：
+  - `release/DBShell-0.5.6-setup.exe`（83,575,345 字节，sha256
+    `2849118b276d322be59273bd44d2310fb2246b024fe1ba092ef7a4875eebacb6`）
+  - `release/DBShell-0.5.6-setup.exe.blockmap`（88,821 字节，sha256
+    `ae477de857975aa9f11c296c60e7e969071853a1e04c4cadc45a60c93299cdc0`）
+  - `release/latest.yml` 更新为 0.5.6（size 83,575,345）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.6；内嵌
+  `dist/assets/index-BU1AEv3t.css` / `index-C00h_5_r.js` 与工作区 `dist/` 一致；
+  打包 JS 含 `cell-selected`。
+- 包含内容：本次改动（四十）的表格单元格拖选 / Ctrl+C / 带列名复制，以及此前 0.5.6 的全部功能。
+- 验证：`node scripts/verify-packaged-multi-db.mjs` 11 项通过、
+  `node scripts/verify-packaged-convert.mjs` 9 项通过。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成。
+
+## 本次改动（四十二，未发版）：视图私有注释批量导入
+
+需求（2026-12-19）：视图列很多（用户示例 40 列），私有注释原来只能在结构页一格格手输，
+想从 Excel / 数据字典快捷粘贴或导入。
+
+- 入口：视图结构页「列」标题右侧新增「批量导入注释」按钮（`data-action="open-view-notes-import"`），
+  基础表不显示（`StructurePanel.tsx`）；弹窗 `ViewNotesImportDialog.tsx`：
+  粘贴框 `data-action="view-notes-import-text"`、选文件 `view-notes-import-file`（CSV / TXT / xlsx）、
+  应用 `view-notes-import-apply`，预览后才写入。
+- 解析（`web/src/view-annotations-import.ts`，纯函数）：
+  - 粘贴支持 Tab（Excel 直接复制多列）/ 逗号 CSV / 单列，引号转义与引号内换行都处理；
+    首行像表头（列名 / 数据元标识 / 约束 / 定义…）自动跳过。
+  - 自动认列：列名优先选「值命中视图真实列名最多」的列，其次按表头关键字，最后第 1 列；
+    注释列按表头优先级（注释 → 数据元名称 → 定义），没表头取列名右边一列；
+    弹窗里可手改「列名所在列 / 注释所在列」，两列不会选到同一列。
+  - 只粘一列时自动按视图列顺序填入；多列也可勾「按视图列顺序依次填入（忽略列名）」。
+  - 列名匹配先精确再忽略大小写，去掉反引号 / 引号 / 方括号；未匹配行在预览下逐个列出（tooltip 带行号）。
+  - 空注释跳过、不清空已有注释；已有不同注释在预览里标「覆盖」；勾「只填空的列（保留已有私有注释）」
+    保留已有值；相同的注释计入「未变化」。
+  - 文件：CSV / TSV / TXT 支持 UTF-8 / UTF-16 BOM，UTF-8 解出替换符时按 GB18030 重试（Excel 另存的 CSV）；
+    xlsx / xls / xlsm 走动态 `import('xlsx')`（Vite 单独切出 `xlsx-*.js`，不进首屏），多工作表可切换，
+    工作表转 TSV 后同样走预览流程；只取前 5000 行 / 200 列，超过 30MB 的文件直接拒绝并提示。
+- 写入仍走现有 `writeViewAnnotation(annotationKey, { columns })`：桌面版写
+  `view-annotations.json`、浏览器版写 `localStorage` 的 `dbshell.view-annotations.v1`，
+  **不写数据库**；写完结构页输入框和侧栏视图注释名同步刷新。
+- 样式：`styles.css` 新增 `.view-notes-import*` 一组（弹窗内提示条、预览列表、覆盖标记、摘要标签）。
+- 测试：新增 `scripts/verify-view-notes-import.mjs`（自带临时服务 + SQLite 视图 `v_dict`）：
+  两列粘贴匹配与未匹配提示 / 整张数据字典自动认列 + 覆盖提示 / 单列按顺序 / 多列切顺序 /
+  CSV 文件 / 多工作表 xlsx + 只填空 / 基础表无入口 / 无控制台报错，全部通过。
+- 验证（2026-12-19）：`npx tsc --noEmit`、`npm run build` 通过；
+  `node scripts/verify-view-notes-import.mjs`、`node scripts/verify-sidebar-copy-rows.mjs` 通过。
+- **已打包进 0.5.6**（2026-12-19 11:13 重打，见本次改动（四十三））；未发 Gitee。
+
+## 本次改动（四十三，0.5.6 重打包）：把视图私有注释批量导入打进 0.5.6
+
+用户要求「打包0.5.6」：
+- 版本号保持 0.5.6；打包命令（npmmirror 镜像）：
+  `ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-19 11:13）：
+  - `release/DBShell-0.5.6-setup.exe`（83,711,503 字节，sha256
+    `4a534ba1f62fab9918515f11079c83dbbc0d6f029197c31c8552a164f294ee4c`）
+  - `release/DBShell-0.5.6-setup.exe.blockmap`（88,943 字节，sha256
+    `0c939bdc8679c2eb4c13c96d74568c1da3b40ffd782deabbd0509363e9ea6ba8`）
+  - `release/latest.yml` 更新为 0.5.6（size 83,711,503，releaseDate 2026-12-19T03:13:39.916Z）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.6；内嵌
+  `dist/assets/index-BV_YjMfV.js` / `index-eUjbOvJ7.css` / `xlsx-BN1j4uYL.js` 与工作区 `dist/` 一致；
+  打包 JS 含 `open-view-notes-import` / `view-notes-import-apply`，xlsx 动态 chunk 已打进包。
+- 包含内容：本次改动（四十二）的视图私有注释批量导入（粘贴两列 / 整张数据字典自动认列 /
+  按列顺序 / CSV / 多工作表 xlsx / 只填空），以及此前 0.5.6 的全部功能。
+- 验证：`node scripts/verify-packaged-multi-db.mjs` 11 项通过、
+  `node scripts/verify-packaged-convert.mjs` 9 项通过。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成。
+
+## 本次改动（四十四，未发版）：侧栏右键菜单按驱动显示（达梦 / Oracle / TiDB）
+
+需求（2026-12-20）：达梦没有「数据库」概念，但连接右键菜单仍显示「新建数据库…」，点创建后才由
+后端 501 报「当前连接类型『达梦 DM8』暂不支持新建数据库」；所有驱动共用一套右键菜单不合理。
+用户确认：TiDB 隐藏「用户管理」；Oracle / 达梦侧栏文案统一叫「模式」。
+
+- 驱动 meta（单一来源）：
+  - `server/drivers/meta.js` 的 `CAPABILITY` 新增 `CREATE_DATABASE`（`createDatabase`）/
+    `DROP_DATABASE`（`dropDatabase`）。
+  - `mysql.js`（MariaDB / TiDB 复用）与 `postgres.js` 声明这两个能力；`mssql.js` / `oracle.js` /
+    `dameng.js` / `sqlite.js` 不声明。
+  - `server/drivers/index.js` 的 `tidbMeta.capabilities` 去掉 `users`（TiDB 不支持资源限制等
+    MySQL 账号属性，顶栏「用户管理」按钮随之禁用）。
+  - `oracle.js` / `dameng.js` 的 meta 新增 `databaseNoun: '模式'`（其它驱动缺省「数据库」）。
+- 前端：
+  - 新增 `web/src/driver-menus.ts`：`buildConnectionMenu()` / `buildDatabaseMenu()`（纯函数）按
+    `capabilities` 决定菜单项是否出现、按 `databaseNoun` 生成文案；没有的能力项直接不显示，
+    「新建表 / 导出」等仍保留原来的 `disabled: !can(...)` 行为。
+  - `Sidebar.tsx` 新增 `drivers` prop，`openConnMenu` / `openDatabaseMenu` 改为映射上面的条目；
+    侧栏里与节点直接相关的文案按 `databaseNoun` 走：`刷新模式列表`、`复制模式名`、
+    `正在读取模式列表…`、`没有可见的模式`、`N 个模式`、`系统模式`、搜索占位「先在下面选中一个模式再搜索」。
+  - `App.tsx` 把 `drivers` 传给 `Sidebar`；`types.ts` 的 `DriverMeta` 新增 `databaseNoun?: string`、
+    capabilities 注释补 `createDatabase/dropDatabase`。
+- 结果：达梦 / Oracle 连接菜单为「用户管理… / 刷新模式列表 / 编辑 / 测试 / 删除」，库节点菜单为
+  「刷新 / 新建表… / 导出 / 导入 / 复制模式名」（都没有新建 / 删除数据库）；TiDB 保留新建 / 删除数据库、
+  没有用户管理；MySQL / MariaDB / PostgreSQL 菜单不变；SQL Server 没有新建 / 删除数据库；
+  SQLite 没有新建 / 删除数据库、也没有用户管理。
+- 测试：
+  - 新增 `scripts/verify-driver-menus.mjs`（自带临时服务 + 请求拦截 8 种驱动的假连接，不连真库）：
+    连接菜单、节点菜单、tooltip / 搜索占位 / 加载与空列表文案、TiDB 顶栏用户管理禁用、
+    模拟只读（MySQL capabilities 只留 query/browse）时菜单项隐藏与禁用状态，全部通过。
+  - 更新 `scripts/test-driver-aliases.mjs`（MariaDB 同 MySQL；TiDB 不带 users；新能力与 databaseNoun）、
+    `scripts/verify-sidebar-copy-rows.mjs`（SQLite 连接菜单不再出现新建数据库 / 用户管理）、
+    `scripts/verify-capability-gating.mjs`（被裁掉能力的菜单项从「禁用」改为「不出现」）。
+- 验证（2026-12-20）：`npx tsc --noEmit`、`npm run build` 通过；
+  `test-driver-aliases.mjs`（11 项）、`test-driver-registry.mjs`（11 项）、`verify-driver-menus.mjs`、
+  `verify-sidebar-copy-rows.mjs`、`verify-sql-filters-and-collation.mjs` 通过。
+  本机没有可用的 MySQL 密码，`verify-capability-gating.mjs` 只改了断言没有实跑（菜单部分由
+  `verify-driver-menus.mjs` 的「能力裁剪」一组覆盖）。
+- 文档：`AGENTS.md`（菜单规则 / meta 单一来源 / TiDB 无用户管理 / 新验证命令）、
+  `docs/测试清单.md` 补 `verify-driver-menus`。
+- **未打包、未发版**：0.5.6 安装包（2026-12-19 11:13 那版）不含此改动。
+
+## 本次改动（四十五，未发版）：全量回归 + Oracle 取列修复 + 旧页面测试同步
+
+需求（2026-12-20）：用户要求「全部跑一遍测试」；密码在 `release/数据库账号.txt`（不进回答/日志），
+测试用临时复制的数据目录跑 3001 服务，没碰 `%APPDATA%\DBShell\dbshell-data` 原件，临时目录跑完已删。
+
+- 测试跑出来的问题（已修）：
+  - Oracle `fetchColumns` 引用 `all_tab_columns.virtual_column` 在 Oracle 23.26.4.0.0 报
+    `ORA-00904: "C"."VIRTUAL_COLUMN": 标识符无效`（`ALL_TAB_COLUMNS` 没有该列，`ALL_TAB_COLS` 才有）：
+    改成 `LEFT JOIN all_tab_cols`（限 `hidden_column = 'NO'`）取 `vc.virtual_column`；
+    `verify-real-edit-ddl.mjs oracle` 由失败转通过，`test-oracle-driver.mjs` 回归通过。
+  - `verify-ui-changes.mjs` / `verify-table-filter.mjs` / `verify-column-comments.mjs` 还在等启动就出现的
+    `.tree-row` 并点 `.tree-row[data-node="conn"]`；启动不自动展开连接后连接行是 `.conn-row`，改成等/点
+    `.conn-row` 后三份测试通过。
+- 全量回归（2026-12-20）：
+  - 编译：`npx tsc --noEmit`、`npm run build` 通过。
+  - 单元测试：30 个 `test-*.mjs` 全过；`test-driver-alias-live`（MariaDB / TiDB 别名连本机 MySQL）通过。
+  - 页面（不连库、自带临时服务）：15 个 verify 脚本全过（含新 `verify-driver-menus` / `verify-view-notes-import`）。
+  - 页面（3001）：connection-picker / driver-form / driver-manager / sqlite-ui / update-ui / settings-layout /
+    ui-tweaks / column-comments / ui-changes / table-filter / capability-gating / rollback-ui 全过；
+    `verify-new-query-target` 用临时 MySQL 连接名「验证 MySQL」+ 达梦连接跑通。
+  - 真实库：`verify-real-rollback` 的 MySQL binlog / Oracle LogMiner / SQLite `.bak` 通过；达梦回滚因本机
+    ENABLE_FLASHBACK=0 跳过、SQL Server 无密码跳过；`verify-real-edit-ddl oracle` / `dameng` 通过；
+    SQL Server 相关（无实例密码）跳过；`verify-real-oracle-dameng` 仍按旧版只读断言编写且缺
+    SYSTEM.DBSHELL_ORACLE_TEST / SYSDBA.DBSHELL_DM_TEST 测试表，未跑。
+  - Electron：view-annotations-desktop / file-convert-desktop / update-silent / update-electron /
+    zoom-shortcuts / compat-node16 全过。
+  - 打包：`npm run dist:dir` 通过；verify-packaged-multi-db / verify-packaged-convert /
+    `DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe verify-update-electron` 全过。
+  - 发布工具：`node scripts/build-publisher-launcher.mjs` + verify-publisher-ui / verify-publisher-launcher
+    通过；`npm run dist:publisher` 后 verify-publisher-exe 通过。
+  - 数据库测试表清理核对：MySQL cloud、Oracle SYSTEM、达梦 SYSDBA 无遗留测试表；3001 临时数据目录已删。
+- 产物：`release/win-unpacked` 已用 `dist:dir` 重建为最新代码；`release/publisher` 新增 0.5.6 轻量版 exe
+  和 0.5.6 Electron 发布工具 exe。**0.5.6 安装包仍是 2026-12-19 11:13 那版**，不含驱动菜单改动与本次
+  Oracle 修复；需要的话再 `npm run dist:win`。
+- 文档：`docs/测试清单.md` 更新「最近一次全量结果」与跳过项；`AGENTS.md` 补 Oracle `all_tab_cols` 约束。
+
+## 本次改动（四十七，未发版）：达梦新建用户密码改用双引号
+
+问题（2026-12-20，用户截图）：达梦「新建用户」点创建报
+`[-2007] 第 1 行, 第 62 列[']附近出现错误: 语法分析出错`。
+原因：`server/drivers/dameng.js` 的 `buildUserSql` 用 `quoteString(password)` 生成
+`IDENTIFIED BY '123456'`；达梦（和 Oracle 一样）的密码不是字符串字面量，必须写成 quoted identifier：
+`IDENTIFIED BY "123456"`。Oracle 驱动已有 `quotePassword = quoteIdent`，达梦漏了。
+
+- 修复：`dameng.js` 新增 `quotePassword()`（复用 `quoteIdent`，内部 `"` 双写），CREATE USER / ALTER USER
+  改用它；顺手去掉不再使用的 `quoteString` 导入。
+- 测试：`scripts/_dameng-fake-child.mjs` 增加 SQL 断言（单引号 / 双引号密码都按 quoted identifier 转义）；
+  `node scripts/test-dameng-loader.mjs` 通过；真机 DM8（SYSDBA@127.0.0.1:5236）API 建用户 / 改密码 + 锁定 / 删除都通过；
+  Puppeteer 走 UI「用户管理 → 新建用户」实际创建成功并清理；测试用户已删除，无 `DSH_%` 残留。
+- 验证用的 3001 临时服务 / 临时数据目录已停掉并删除，用户原数据目录没动。
+- **已打包进 0.5.7**（2026-12-20 15:59 重打，见本次改动（四十八））。
+
+## 本次改动（四十八，0.5.7 重打包）：把达梦建用户密码修复打进 0.5.7
+
+用户要求「打包成0.5.7」（版本号保持 0.5.7）：
+- 打包命令（npmmirror 镜像）：`ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-20 15:59）：
+  - `release/DBShell-0.5.7-setup.exe`（83,712,457 字节，sha256
+    `e279e4854fb7b96281fd83c8ead81e489149aefce16911eca7e2c96dd0d91a29`）
+  - `release/DBShell-0.5.7-setup.exe.blockmap`（88,813 字节，sha256
+    `d3b4152c2c41240dcfcd7d7edb5221aba214e2e90f5780b43a78fda5cb280391`）
+  - `release/latest.yml` 更新为 0.5.7（size 83,712,457，releaseDate 2026-12-20T07:59:32.699Z）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.7；内嵌 `dist/assets/index-D7U-1n7z.js` /
+  `index-eUjbOvJ7.css` / `xlsx-BN1j4uYL.js` 与工作区一致；包内 `server/drivers/dameng.js` 含
+  `quotePassword`（`CREATE USER / ALTER USER ... IDENTIFIED BY "..."`），不再有 `quoteString(password)`。
+- 验证：`npx tsc --noEmit`、`npm run build` 通过；`verify-packaged-multi-db.mjs` 11 项、
+  `verify-packaged-convert.mjs` 9 项、`DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe verify-update-electron.mjs`
+  通过。修复本身的验证见本次改动（四十七）。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成。
+
+## 本次改动（四十九，未发版）：达梦模式列表改为真实 schema + 保留大小写
+
+问题（2026-12-20，用户截图/提问）：达梦侧栏只显示 SYS / SYSAUDITOR / SYSDBA / SYSSSO / TEST，
+TEST 下面「表 0 / 没有表」；用户问「达梦数据库里有小写的 test 模式吗，里面有表吗」。
+
+排查（真库 SYSDBA@127.0.0.1:5236，只读查询）：
+- 有。ALL_OBJECTS 里 OBJECT_TYPE='SCH' 的模式有 HMT_TEST / OTHER / PERSON / PRODUCTION / PURCHASING /
+  RESOURCES / SALES / TEST（大写）/ test（小写）等；小写 `test` 模式属于 SYSDBA，下面有 8 张表：
+  download_record / file_chunk / file_chunk_copy / file_info / file_share / recycle_bin /
+  share_receive_record / sys_user；`download_record` 查出来 20 行。
+- 原驱动 `listDatabases` 查的是 `all_users`（用户列表），所以只出现用户 TEST；
+  且 `ownerOf()` 把模式名强制转大写，按 `owner='TEST'` 去查表自然 0 张，小写 `test` 模式整个看不到。
+
+修复：
+- `server/drivers/dameng.js`：
+  - `listDatabases` 改为查 `all_objects WHERE object_type='SCH'` 的 `object_name`（保留大小写；
+    查不到/权限不足才回退 `all_users`），系统模式标记仍按大写名判断。
+  - `ownerOf(conn, database)`：传了模式名就原样返回（不再 toUpperCase）；只有没选模式时才用登录用户并转大写。
+  - `safeEditContext` 不再把 target.schema 转大写（否则小写模式里的表只读/无法编辑）；
+    慢 SQL / 锁会话的模式筛选比较统一用大写比较，保持原行为。
+- `web/src/App.tsx` 的 `defaultDatabaseOf`：达梦连接「模式（可选）」留空时按登录用户同名模式，
+  不会再从模式列表里随便挑第一个（`test` / `HMT_TEST` 等）。
+- 测试：`scripts/test-dameng-loader.mjs` 的假 dmdb 支持模式查询并返回 `test`（小写），
+  `scripts/_dameng-fake-child.mjs` 断言模式名保留大小写、`test` 不标系统模式；`test-dameng-loader` 通过。
+- 真库验证：API 列表返回 14 个模式（含 uppercase TEST 和 lowercase test）；`test` 的 8 张表、
+  `download_record` 列信息、`SELECT COUNT(*)`（20 行）都正确；Puppeteer 走 UI 侧栏也能展开 `test` 看到 8 张表；
+  `verify-real-edit-ddl.mjs dameng` 通过（SYSDBA 下建表/编辑/加列/导出/清理仍正常）。
+- **已打包进 0.5.7**（2026-12-20 16:59 重打，见本次改动（五十一））。
+
+## 本次改动（五十，未发版）：达梦支持单独新建 / 删除模式
+
+用户问：「现在只能通过新建用户来创建新的模式，可不可以单独只创建模式呢？」
+
+真库验证（DM8）：支持 `CREATE SCHEMA "名" AUTHORIZATION "用户"`（也可省略 AUTHORIZATION，默认当前用户），
+不需要先建同名用户；`CREATE SCHEMA "Test"` 的大小写会保留。`DROP SCHEMA "名"` 对非空模式会报
+「模式不为空」，必须 `DROP SCHEMA "名" CASCADE`。
+
+实现：
+- `server/drivers/dameng.js`：meta capabilities 增加 `createDatabase` / `dropDatabase`（达梦对应模式）；
+  新增 `createDatabase`（`CREATE SCHEMA "..." AUTHORIZATION "所属用户"`，`owner` 默认 `conn.user`）
+  和 `dropDatabase`（`DROP SCHEMA "..." CASCADE`；`confirmName` 必须等于模式名；系统模式
+  SYS / SYSDBA / SYSAUDITOR / SYSSSO / SYSJOB / CTISYS / SYSTEM 直接拒绝）；成功后 `clearCaches()`。
+- `server/routes/connections.js` 的新建库接口把 `owner` 透传给驱动；`web/src/api.ts` 的
+  `createDatabase` 支持 `owner`。
+- `web/src/components/DatabaseDialog.tsx`：达梦分支标题「新建模式 / 删除模式」，字段「模式名 / 所属用户
+  （默认当前登录用户）」，隐藏字符集 / 排序规则，SQL 预览 `CREATE SCHEMA ... AUTHORIZATION ...`；
+  删除提示会执行 `DROP SCHEMA ... CASCADE` 并说明系统模式不可删；toast 用「模式」。
+- 菜单自动生效（driver-menus.ts 不用改逻辑）：达梦连接菜单和模式节点菜单出现「新建模式…」「删除模式…」。
+- 测试：`scripts/test-driver-aliases.mjs` 改为 MySQL 系 / PostgreSQL / 达梦都有 createDatabase/dropDatabase
+  （达梦对应模式），Oracle / SQL Server / SQLite 仍没有；`scripts/verify-driver-menus.mjs` 的达梦期望菜单
+  补上「新建模式…」「删除模式…」；两个脚本都通过。
+- 真库验证：API POST /databases 新建模式成功并出现在模式列表，能在新模式里建表；DELETE 成功删除（CASCADE）；
+  删除 SYS 返回 400「不允许删除系统模式」；Puppeteer 走 UI（连接菜单「新建模式…」→ 创建；模式节点菜单
+  「删除模式…」→ 输入确认名 → 删除）全部通过；临时模式已清理，无 `DSH_SCHEMA_*` 残留。
+- **已打包进 0.5.7**（2026-12-20 16:59 重打，见本次改动（五十一））。
+
+## 本次改动（五十一，0.5.7 重打包）：把达梦模式列表和新建 / 删除模式打进 0.5.7
+
+用户要求「打包成0.5.7」（版本号保持 0.5.7）：
+- 打包命令（npmmirror 镜像）：`ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-20 16:59）：
+  - `release/DBShell-0.5.7-setup.exe`（83,713,249 字节，sha256
+    `fd1a828b59549657eec8096837573245fcea27761aad99aea75bbdb59ba94d73`）
+  - `release/DBShell-0.5.7-setup.exe.blockmap`（88,954 字节，sha256
+    `fae1a6ac8d9f82cebf974d0a8624578e55d655b2412f609d526bdad2f664caa5`）
+  - `release/latest.yml` 更新为 0.5.7（size 83,713,249，releaseDate 2026-12-20T08:59:30.193Z）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.7；内嵌 `dist/assets/index-pcl6kH8v.js`（1,017,814 字节）/
+  `index-eUjbOvJ7.css` / `xlsx-BN1j4uYL.js` 与工作区一致；包内 `server/drivers/dameng.js` 含
+  `all_objects WHERE object_type = 'SCH'`、`quotePassword`、`createDatabase`、`dropDatabase`；
+  `server/routes/connections.js` 已透传 `owner`。
+- 包含内容：本次（四十九）达梦模式列表改为真实 schema + 保留大小写、本次（五十）达梦单独新建 / 删除模式
+  （CREATE SCHEMA / DROP SCHEMA CASCADE），以及（四十八）之前的所有功能。
+- 验证：`npx tsc --noEmit`、`npm run build` 通过；`verify-packaged-multi-db.mjs` 11 项、
+  `verify-packaged-convert.mjs` 9 项、`DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe verify-update-electron.mjs`
+  通过。功能本身的验证见本次改动（四十九）（五十）。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成。
+
+## 本次改动（五十二，未发版）：达梦列注释不显示修复
+
+问题（2026-12-20，用户截图）：达梦表结构页「列」的注释列是空的，但表描述能正常显示。
+用户给的表是 `hms.peis_occ_require_projects`。
+
+排查（真库 SYSDBA@127.0.0.1:5236）：
+- 列注释实际存在：`all_col_comments` 里是「唯一标识 / 职业病体检类型 / 职业病危害因素 / 职业病项目」，
+  但它的 `OWNER` 记录成了 `SYSDBA`，而 `all_tab_columns` / `all_tables` 的 owner 是 `hms`。
+  原查询 `cc.owner = c.owner` 关联不到，注释就变成 null；表注释在 `all_tab_comments` 里 owner 正确，所以不空。
+- 复现：SYSDBA 下新建 schema + table 再 `COMMENT ON COLUMN`，`ALL_COL_COMMENTS.OWNER` 同样错记 SYSDBA；
+  `DBA_COL_COMMENTS.OWNER` 正确（是新 schema）。
+- 结论：这不是注释没写，而是达梦 `ALL_COL_COMMENTS` 的 owner 字段有问题，应该查 `DBA_COL_COMMENTS`。
+
+修复：
+- `server/drivers/dameng.js` 的 `fetchColumns`：注释关联视图改为先查 `dba_col_comments`（owner 正确），
+  查询失败（普通用户权限不足）时回退 `all_col_comments`；其他列元数据查询不变。
+
+验证：
+- API `listColumns` / `table-detail` 对该表返回列注释：ID=唯一标识、ZYB_DANGER_FACTOR=职业病体检类型、
+  ZYB_PETYPE=职业病危害因素、ZYB_PROJECT_ID=职业病项目。
+- Puppeteer 打开 `hms.peis_occ_require_projects` 结构页，注释列显示上述 4 条注释（截图存 `shots/dm-column-comments.png`）。
+- `node scripts/test-dameng-loader.mjs` 通过；临时测试 schema 已清理。
+- **已打包进 0.5.7**（2026-12-20 18:00 重打，见本次改动（五十三））。
+
+## 本次改动（五十三，0.5.7 重打包）：把达梦列注释修复打进 0.5.7
+
+用户要求「重打为0.5.7」（版本号保持 0.5.7）：
+- 打包命令（npmmirror 镜像）：`ELECTRON_BUILDER_BINARIES_MIRROR='https://npmmirror.com/mirrors/electron-builder-binaries/'`
+  `ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'` `npm run dist:win`。
+- 产物（2026-12-20 18:00）：
+  - `release/DBShell-0.5.7-setup.exe`（83,713,500 字节，sha256
+    `1d898bd89943a640e70e99dac33c6313f6f2169ed835e9ed64340227c5e0d755`）
+  - `release/DBShell-0.5.7-setup.exe.blockmap`（88,982 字节，sha256
+    `9efd61c71acbe34789f3fe9ef485af3880b5ebfcba686c342767257673088855`）
+  - `release/latest.yml` 更新为 0.5.7（size 83,713,500，releaseDate 2026-12-20T10:00:40.109Z）。
+- 核对：包内 `resources/app/package.json` 版本 0.5.7；内嵌 `dist/assets/index-pcl6kH8v.js`（1,017,814 字节）/
+  `index-eUjbOvJ7.css` / `xlsx-BN1j4uYL.js` 与工作区一致；包内 `server/drivers/dameng.js` 含
+  `dba_col_comments` 的 `fetchColumns`（DBA 视图优先，回退 ALL）。
+- 包含内容：本次（五十二）达梦列注释修复，以及（五十一）之前的所有功能。
+- 验证：`npx tsc --noEmit`、`npm run build` 通过；`verify-packaged-multi-db.mjs` 11 项、
+  `verify-packaged-convert.mjs` 9 项、`DBSHELL_E2E_BIN=release/win-unpacked/DBShell.exe verify-update-electron.mjs`
+  通过。修复本身的验证见本次改动（五十二）。
+- **未安装到 `D:\DBshell`、未发 Gitee**：`release/latest.json` 未重新生成。
+
+## 本次改动（五十四，0.5.7 重打包）：统一修复达梦列类型 / 注释元数据 + SQLite 空表表头
+
+用户要求「先指定修改计划，包含这些内容的都要改……同一类有关系问题都改了，修改完打包成 0.5.7」。
+这次不再只修单个点，而是把结果集列元数据这一类一次补齐：
+
+计划与实现：
+1. **DM 结果集列类型**：`dameng.js` 的 `runStatement` 给 dmdb 传 `extendedMetaData: true`，
+   空结果 / 全 NULL 表 / 任意 SELECT 都能拿到真实类型（之前 dmdb 的 metaData 只有列名，没行可推断就显示 UNKNOWN）。
+   覆盖表数据页、过滤查询、查询页、`streamRows`。
+2. **DM 表 / 视图数据页表头**：带 target 时先用 `fetchColumns` 查表结构（完整类型如 `VARCHAR(80)` + 列注释），
+   按列名补到结果列；空表、无主键只读表、视图、过滤结果都生效；同一份列元数据传给
+   `safeEditContext` / `resolveEditContext`，不重复查。任意 SQL 没有 target 时只保证类型名。
+3. **DM 列注释来源统一**：结构页、数据表头、侧栏搜索都先查 `DBA_COL_COMMENTS`，权限不足再回退
+   `ALL_COL_COMMENTS`（修掉 SYSDBA 下 owner 错记成 SYSDBA 导致的注释丢失）。
+4. **DM 侧栏搜索**：`searchObjects` 补上列注释搜索（表名 / 列名 / 表注释 / 列注释），
+   返回 `comment`；表注释放 `comment`、列类型放 `sub`，与侧栏占位「搜表名/列名/注释」一致。
+5. **同类审计**：SQLite 的空表 / 全 NULL 表表头同样会显示 UNKNOWN，且 sql.js 的 `db.exec` 在 0 行时
+   根本不返回 sets；`sqlite.js` 的 `runStatement` 带 target 时用 `PRAGMA table_info` 的声明类型，
+   0 行时也返回带列头的 rows 结果集。MySQL / PG / MSSQL / Oracle 空结果类型来自驱动元数据，不受影响；
+   SQLite 没有列注释概念。
+6. 测试补充：`test-dameng-loader.mjs` 的假 dmdb 现在只在 `extendedMetaData` 时返回 `dbTypeName`，
+   并模拟 `DBA_COL_COMMENTS` 注释；`_dameng-fake-child.mjs` 断言空结果类型与列注释来源；
+   `test-sqlite-driver.mjs` 新增「空表带 target」用例。
+7. 真库 / UI 回归：
+   - API（真达梦 hms.peis_occ_dic_match，0 行）：带 target 的列 = `VARCHAR(80)`…`SMALLINT` + 8 条注释，
+     edit 上下文仍在（无主键 → 只读）；不带 target 只有类型名；`SELECT 1... WHERE 1=0` 也有类型；
+     `peis_occ_require_projects` 的编辑上下文主键 / columnMeta 正常。
+   - 侧栏搜索「唯一标识」「机构编码」「职业病字典」分别命中列注释、表注释，结果带 comment。
+   - Puppeteer 打开表数据页：表头显示 `VARCHAR(80) / 机构编码` 等 8 组，无 UNKNOWN；侧栏按注释搜索正常；
+     截图 `shots/dm-meta-complete.png`。
+   - 单元 / 回归：`test-dameng-loader`、`test-sqlite-driver`（28 项）、`test-driver-aliases`、
+     `test-driver-registry`、`test-oracle-driver`、`test-mssql-driver`、`test-rollback-dameng`、
+     `verify-sidebar-copy-rows`、`verify-driver-menus`、真库 `verify-real-edit-ddl dameng` 全部通过。
+8. 打包 0.5.7（2026-12-20 18:15）：
+   - `release/DBShell-0.5.7-setup.exe`（83,714,269 字节，sha256
+     `d3de31c62a46c05bf5900c261ea821958830e52a5118f8eb4f25dd4271b13e28`）
+   - `release/DBShell-0.5.7-setup.exe.blockmap`（88,943 字节，sha256
+     `182fc97a348849451c42151c1225fa5881341666179b77e06019b52d8f317d27`）
+   - `release/latest.yml` size 83,714,269，releaseDate 2026-12-20T10:15:25.503Z；
+     包内版本 0.5.7，dist 资源与工作区一致；打包冒烟（multi-db / convert / 打包版 update-electron）通过。
+   - **未安装到 `D:\DBshell`、未发 Gitee**，`release/latest.json` 未重新生成。
+
+## 本次改动（五十五，0.5.7 重打包）：成功消息/失败汇总折叠 + 编辑器点选整条语句 + 过滤栏字段联想
+
+需求（2026-12-23，用户四条 + 打包 0.5.7）：
+1. 多条成功的消息（消息 N）和图二失败消息一样，默认只显示摘要，点击展开详细信息；
+2. 去掉图二中蓝框那一行（失败汇总顶部的页签栏），只显示红框里的分栏内容；成功消息统一成右边一样，
+   默认摘要、点击展开详细信息；
+3. SQL 编辑器鼠标点进一条语句默认选中整条，按 Ctrl+Enter 或上方「运行」只执行这一条；
+4. 表过滤栏输入过滤条件时自动出现字段联想（如输入 `fi` 出现 `file_id`、`file_name` 等）。
+
+实现：
+- `web/src/components/ResultPane.tsx`：
+  - 成功语句统一成 `.success-item` / `.success-summary` / `.success-detail`（data-action
+    `success-item` / `toggle-success`），默认折叠（摘要含「第 N 条语句执行成功」、影响或返回行数、耗时），
+    点击展开 SQL、影响行数 / 自增 ID / 服务器消息 / 返回行列数；新增 `successes` / `successCount`。
+  - 「消息 N」页（`statement.kind === 'command'`）也用同一个可折叠成功项，不再显示整张展开的 msg-card。
+  - 失败汇总页左栏从「OK 简单文字」改成成功语句列表，和右栏失败项一样的摘要/展开交互；
+    分栏左头保留「共 N 条语句 · 查询时间 Xms」，没有成功语句时显示 `.success-empty`。
+  - `hideResultHead = !headStart && showFailures && !hasRowResults`：没有数据结果时（图二场景）
+    失败页不渲染顶部 `.result-head`；有「结果 N」数据结果时仍保留页签栏方便切回，表标签的 `headStart` 永不隐藏。
+  - `expandedSuccess` / `expandedFailure` 随 `runSeq` 重置；保留原失败项类名/交互不变。
+- `web/src/styles.css`：新增 `.success-items` / `.success-item` / `.success-summary` / `.success-detail` /
+  `.exec-side-meta` / `.exec-empty` 样式（绿色系，与失败红色系对应）；去掉不再使用的 `.exec-success-*` 旧样式。
+- `web/src/sql-statements.ts`（新增）：前端版语句切分 `splitSqlRanges` / `statementRangeAt` / `isBlankSql`，
+  规则对齐 `server/sql/split.js`（引号、注释、MySQL `DELIMITER`、PG `$tag$`、MySQL `#` 注释），返回字符下标。
+- `web/src/components/SqlEditor.tsx`：
+  - `EditorView.domEventHandlers` 的 `mousedown` 记录点前选区、`mouseup` 单次点击且无选区时按
+    `statementRangeAt` 选中光标所在整条语句（范围含结尾分号/自定义分隔符，必要时带上 `DELIMITER` 指令）；
+    拖选文字、双击/三击保持原行为；对同一条已选中语句再点一次回到普通光标，方便编辑。
+  - Ctrl+Enter 与工具栏「运行」（`runHandleRef`）继续共用 `runCurrent`：有选区只执行选区，没选区仍执行整段
+    （保留原行为，粘贴多语句脚本直接运行不受影响）。
+  - 选区状态写进 `.editor-host` 的 `data-selection-*`（含 `data-selection-text`，供自动化测试读取）。
+- `web/src/components/TableFilterInput.tsx`（新增）：过滤输入框封装，输入标识符前缀时按当前表列名做前缀匹配
+  （不区分大小写，精确匹配优先），候选显示列名 / 类型 / 注释；支持 `↑↓`、Enter/Tab 选中、鼠标点击、
+  Esc 关闭；字符串字面量内不弹候选；无候选时 Enter 仍执行过滤（兼容旧行为）。`data-action`：
+  `table-filter-input` / `table-filter-suggestions` / `table-filter-suggestion`（`data-column`）。
+- `web/src/App.tsx`：过滤栏改用 `TableFilterInput`，候选来自当前表数据结果 `statement.columns`
+  （缺失时退回 `edit.columns`，不额外请求）；替换原 `input` 时保持 `.table-filter-bar` 结构。
+- 测试：
+  - 新增 `scripts/verify-sql-ux.mjs`（自带临时服务 + SQLite）覆盖四条需求：过滤栏前缀联想（键盘/鼠标/
+    字符串内不弹/回车执行）、点选整条语句后运行按钮/Ctrl+Enter 只执行这条、字符串内分号不切断、
+    再点一次回普通光标、3 个消息页签默认折叠/点击展开、失败汇总隐藏顶部页签栏且成功项逐条摘要/展开。
+  - 更新 `scripts/verify-ui-changes.mjs`（成功头/成功项/失败页隐藏头部等新断言）、
+    `scripts/verify-table-filter.mjs`（增加输入 `na` 联想 `name`、Enter 选中、清空关闭候选）。
+- 文档：`AGENTS.md` 增加三项交互约定与 `verify-sql-ux.mjs` 命令，更新 0.5.7 安装包信息。
+
+验证（2026-12-23）：
+- `npx tsc --noEmit`、`npm run build` 通过。
+- `node scripts/verify-sql-ux.mjs` 全部通过（截图 `shots/verify-sql-ux-*.png`）。
+- 自带临时服务的页面回归：`verify-saved-queries` / `verify-sidebar-copy-rows` / `verify-table-all-rows` 通过。
+- 临时复制数据目录起 3001 服务（未动原 `%APPDATA%\DBShell\dbshell-data`，脚本结束后停服并删除临时目录）：
+  `verify-ui-changes` / `verify-table-filter` 通过（MySQL `cloud`，临时表 `zz_ui_verify_tmp` 已清理）。
+- 打包 0.5.7（2026-12-23 20:02，npmmirror 镜像 `npm run dist:win`）：
+  - `release/DBShell-0.5.7-setup.exe`（83,715,962 字节，sha256
+    `62f00c4744582086a68918285fe3f408b903e8b2f0678cce2450164630e0092f`）
+  - `release/DBShell-0.5.7-setup.exe.blockmap`（88,936 字节，sha256
+    `5e89cc727dc253dee6d8d3ed10462dfafcc903f71b845d30aa9950813da56dcd`）
+  - `release/latest.yml` size 83,715,962，releaseDate 2026-12-23T12:02:07.048Z；
+    包内 `resources/app/package.json` 版本 0.5.7，内嵌 `dist/assets/index-CvE6agb3.js`（1,023,594 字节）/
+    `index-BMa7tX7Q.css`（91,554 字节）/ `xlsx-BN1j4uYL.js`（488,379 字节）与工作区一致。
+  - 打包冒烟：`verify-packaged-multi-db.mjs` 11 项、`verify-packaged-convert.mjs` 9 项通过。
+  - **未安装到 `D:\DBshell`、未发 Gitee**，`release/latest.json` 未重新生成。
+
+## 本次改动（五十六，0.5.7 重打包）：单边结果占满窗口 + 「新建查询」按钮后移
+
+需求（2026-12-23，用户三条 + 打包 0.5.7）：
+1. 如果只有成功或者只有失败，整个窗口就只显示成功或者失败的消息；
+2. 「新建查询」按钮放到「诊断」按钮后面，方便点击；
+3. 所有类型的数据库都要同步这次修改。
+
+实现：
+- `web/src/components/ResultPane.tsx`：
+  - 失败汇总分栏按实际内容渲染：`showSuccessSide = successCount > 0`、`showFailureSide = failures.length > 0`，
+    只有一边有内容时不再渲染空的另一边；`.exec-split` 加 `single` 类（单栏占满窗口）。
+  - 单栏为失败时，失败栏头部补上「共 N 条语句 · 查询时间 Xms」；双向都有内容时仍在成功栏头部显示。
+  - 成功 / 失败项的默认摘要、点击展开、无数据结果时隐藏顶部页签栏等上一轮行为保持不变。
+- `web/src/styles.css`：`.exec-split.single { grid-template-columns: minmax(0, 1fr); }`。
+- `web/src/App.tsx`：顶栏按钮顺序调整为
+  新建连接 / 导入转换 / 用户管理 / SQL 历史 / 操作审计 / 诊断 / 新建查询；
+  「新建查询」按钮加 `data-action="new-query"`，其余逻辑（跟随侧栏选中连接、禁用条件）未变。
+- 所有数据库类型：结果区 `ResultPane`、顶栏 `App` 和过滤栏 `TableFilterInput` 都是共享组件，
+  没有按驱动分支，8 种数据库连接共用同一套界面。
+- 测试：
+  - `scripts/verify-sql-ux.mjs` 增加顶栏按钮顺序断言、只有成功时不显示失败栏、
+    只有失败时 `.exec-split.single` 单栏且无成功栏、宽度占满 `.result-body`。
+  - `scripts/verify-ui-changes.mjs` 同步顶栏顺序断言与全部失败时单栏断言。
+
+验证（2026-12-23）：
+- `npx tsc --noEmit`、`npm run build` 通过。
+- `node scripts/verify-sql-ux.mjs` 全部通过（截图 `shots/verify-sql-ux-only-failure.png` 等）。
+- 临时复制数据目录起 3001 服务后 `node scripts/verify-ui-changes.mjs` 全部通过（未动原数据目录，临时表已清理）。
+- 打包 0.5.7（2026-12-23 20:22，npmmirror 镜像 `npm run dist:win`）：
+  - `release/DBShell-0.5.7-setup.exe`（83,715,924 字节，sha256
+    `cad254892e4367ad3155443d8424040483da5318dfe3e35a4374e64b72c1baaa`）
+  - `release/DBShell-0.5.7-setup.exe.blockmap`（88,904 字节，sha256
+    `38731d5ddf8a4a5bc7c81ddefba70ca2a99435f0de5c2f357de241d3f12a5455`）
+  - `release/latest.yml` size 83,715,924，releaseDate 2026-12-23T12:22:46.910Z；
+    包内 `resources/app/package.json` 版本 0.5.7，内嵌 `dist/assets/index-CrhwOi7o.js`（1,023,709 字节）/
+    `index-Bietg5HL.css`（91,609 字节）/ `xlsx-BN1j4uYL.js`（488,379 字节）与工作区一致。
+  - 打包冒烟：`verify-packaged-multi-db.mjs` 11 项、`verify-packaged-convert.mjs` 9 项通过。
+  - **未安装到 `D:\DBshell`、未发 Gitee**，`release/latest.json` 未重新生成。

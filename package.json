@@ -1,7 +1,7 @@
 {
   "name": "dbshell",
   "productName": "DBShell",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "private": true,
   "type": "module",
   "description": "轻量级多数据库客户端（MySQL / PostgreSQL）",

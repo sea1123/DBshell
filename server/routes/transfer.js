@@ -46,8 +46,62 @@ function quoteIdent(name, driver) {
   return quoteIdentByDialect(name, dialect)
 }
 
+/** 单表导出列：不传表示导出全部列；传数组时去空、去重，空数组直接报错 */
+function normalizeExportColumns(raw) {
+  if (raw == null) return null
+  if (!Array.isArray(raw)) throw new HttpError(400, '导出列参数不正确，应为列名数组')
+  const names = []
+  const seen = new Set()
+  for (const item of raw) {
+    const name = String(item ?? '').trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    names.push(name)
+  }
+  if (!names.length) throw new HttpError(400, '至少选择一列导出')
+  return names
+}
+
+/** 校验所选列都存在于目标表，避免任务启动后 SQL 执行时才报错 */
+async function resolveExportColumns(driver, conn, { database, schema, table, columns }) {
+  if (!columns) return null
+  if (typeof driver.listColumns !== 'function') return columns
+  let tableColumns
+  try {
+    tableColumns = await driver.listColumns(conn, database, schema, table)
+  } catch (err) {
+    throw normalizeDbError(err)
+  }
+  if (!Array.isArray(tableColumns) || !tableColumns.length) {
+    throw new HttpError(400, `目标表「${table}」不存在或没有列`)
+  }
+  const available = new Set(tableColumns.map((column) => String(column.name)))
+  const missing = columns.filter((name) => !available.has(name))
+  if (missing.length) throw new HttpError(400, `目标表没有这些列：${missing.join('、')}`)
+  return columns
+}
+
+function parseQueryExportColumns(raw) {
+  if (raw == null) return null
+  if (Array.isArray(raw)) return raw
+  const text = String(raw).trim()
+  if (!text) return null
+  if (text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text)
+      if (Array.isArray(parsed)) return parsed
+    } catch {
+      /* 不是 JSON，按逗号分隔继续解析 */
+    }
+  }
+  return text
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
 /** 按方言生成「单表导出」的 SELECT：引用符、schema 前缀与行数限制各不相同 */
-export function buildExportSelect({ driver, database, schema, table, where, limit }) {
+export function buildExportSelect({ driver, database, schema, table, where, limit, columns }) {
   const dialect = ['mariadb', 'tidb'].includes(driver) ? 'mysql' : driver
   const quote = (name) => quoteIdentByDialect(name, dialect)
   const schemaName = schema || (driver === 'postgres' ? 'public' : database)
@@ -56,19 +110,23 @@ export function buildExportSelect({ driver, database, schema, table, where, limi
       ? `${quote(database)}.${quote(table)}`
       : dialect === 'sqlite'
         ? quote(table)
-        : `${quote(schemaName)}.${quote(table)}`
+      : `${quote(schemaName)}.${quote(table)}`
   const rowLimit = Number(limit) > 0 ? Math.floor(Number(limit)) : 0
   const conditions = where ? ` WHERE ${where}` : ''
+  const selected = Array.isArray(columns)
+    ? columns.map((name) => String(name ?? '').trim()).filter(Boolean)
+    : []
+  const selectList = selected.length ? selected.map((name) => quote(name)).join(', ') : '*'
 
   if (dialect === 'mssql') {
-    return `SELECT ${rowLimit > 0 ? `TOP (${rowLimit}) ` : ''}* FROM ${ref}${conditions}`
+    return `SELECT ${rowLimit > 0 ? `TOP (${rowLimit}) ` : ''}${selectList} FROM ${ref}${conditions}`
   }
   if (dialect === 'oracle' || dialect === 'dameng') {
-    if (rowLimit <= 0) return `SELECT * FROM ${ref}${conditions}`
+    if (rowLimit <= 0) return `SELECT ${selectList} FROM ${ref}${conditions}`
     const condition = where ? `(${where}) AND ROWNUM <= ${rowLimit}` : `ROWNUM <= ${rowLimit}`
-    return `SELECT * FROM ${ref} WHERE ${condition}`
+    return `SELECT ${selectList} FROM ${ref} WHERE ${condition}`
   }
-  return `SELECT * FROM ${ref}${conditions}${rowLimit > 0 ? ` LIMIT ${rowLimit}` : ''}`
+  return `SELECT ${selectList} FROM ${ref}${conditions}${rowLimit > 0 ? ` LIMIT ${rowLimit}` : ''}`
 }
 
 router.get('/export/formats', (req, res) => {
@@ -79,11 +137,10 @@ router.get('/export/formats', (req, res) => {
 async function writeTableExport(
   conn,
   driver,
-  { database, schema, table, format, where, limit, contentMode = 'all' },
+  { database, schema, table, format, where, limit, contentMode = 'all', columns = null },
   write,
   report,
 ) {
-  const sql = buildExportSelect({ driver: conn.driver, database, schema, table, where, limit })
   let writer = null
   let rowCount = 0
 
@@ -102,6 +159,7 @@ async function writeTableExport(
   }
 
   report({ phase: '导出数据', objectName: table, rows: 0 })
+  const sql = buildExportSelect({ driver: conn.driver, database, schema, table, where, limit, columns })
 
   await driver.streamRows(conn, database, sql, {
     batchSize: 1000,
@@ -138,7 +196,7 @@ async function writeTableExport(
  * 创建导出任务。任务在后台写入临时文件，完成后前端才下载；
  * 页面轮询进度，文件不会出现「正在下载却还没生成完」的半截状态。
  */
-router.post('/export/jobs', (req, res, next) => {
+router.post('/export/jobs', async (req, res, next) => {
   try {
     const body = req.body || {}
     const kind = String(body.kind || 'database')
@@ -183,6 +241,15 @@ router.post('/export/jobs', (req, res, next) => {
       const limit = Number(body.limit) || 0
       let estimatedRows = Number(body.estimatedRows) || 0
       const contentMode = normalizeContentMode(body.contentMode, format === 'sql' ? 'data' : 'all')
+      const exportsData = format !== 'sql' || contentMode !== 'schema'
+      const columns = exportsData
+        ? await resolveExportColumns(driver, conn, {
+            database,
+            schema,
+            table,
+            columns: normalizeExportColumns(body.columns),
+          })
+        : null
       if (format === 'sql' && contentMode === 'schema') estimatedRows = 0
       if (format === 'xlsx') estimatedRows = Math.min(estimatedRows || xlsxRowLimit(), xlsxRowLimit())
       const job = startExportJob({
@@ -194,7 +261,7 @@ router.post('/export/jobs', (req, res, next) => {
           writeTableExport(
             conn,
             driver,
-            { database, schema, table, format, where, limit, contentMode },
+            { database, schema, table, format, where, limit, contentMode, columns },
             write,
             report,
           ),
@@ -298,11 +365,10 @@ router.get('/export', async (req, res, next) => {
   const format = String(req.query.format || 'csv').toLowerCase()
   const where = String(req.query.where || '').trim()
   const limit = Number(req.query.limit) || 0
+  const rawColumns = parseQueryExportColumns(req.query.columns)
 
   if (!database) return next(new HttpError(400, '请先选择数据库'))
   if (!table) return next(new HttpError(400, '缺少表名'))
-
-  const sql = buildExportSelect({ driver: conn.driver, database, schema, table, where, limit })
 
   const meta = formatMeta(format)
   let writer = null
@@ -310,6 +376,15 @@ router.get('/export', async (req, res, next) => {
   let columnNames = []
 
   try {
+    const columns = rawColumns
+      ? await resolveExportColumns(driver, conn, {
+          database,
+          schema,
+          table,
+          columns: normalizeExportColumns(rawColumns),
+        })
+      : null
+    const sql = buildExportSelect({ driver: conn.driver, database, schema, table, where, limit, columns })
     res.setHeader('Content-Type', meta.mime)
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(exportFileName(table, format))}"`)
     res.setHeader('Cache-Control', 'no-store')

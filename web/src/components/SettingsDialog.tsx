@@ -174,8 +174,8 @@ export function SettingsDialog({ onClose }: Props) {
                 ) : null}
               </div>
 
-              <div className="settings-field">
-                <div className="settings-label">关键文件</div>
+                <div className="settings-field">
+                  <div className="settings-label">关键文件</div>
                 <div className="settings-desc">出问题时可以直接按下面的路径找到对应文件。</div>
                 <div className="settings-kv">
                   <span>连接配置</span>
@@ -188,6 +188,10 @@ export function SettingsDialog({ onClose }: Props) {
                 <div className="settings-kv">
                   <span>SQL 历史</span>
                   <code data-settings-file="history">{files?.history || '-'}</code>
+                </div>
+                <div className="settings-kv">
+                  <span>已保存查询</span>
+                  <code data-settings-file="savedQueries">{files?.savedQueries || '-'}</code>
                 </div>
                 <div className="settings-kv">
                   <span>审计日志</span>

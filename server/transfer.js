@@ -223,13 +223,13 @@ function supportsMultiRowInsert(dialect) {
   )
 }
 
-export function createWriter(format, { table, columns, dialect = 'mysql', insertBatchSize = SQL_INSERT_BATCH }) {
+export function createWriter(format, { table, tableRef: givenTableRef, columns, dialect = 'mysql', insertBatchSize = SQL_INSERT_BATCH }) {
   const meta = formatMeta(format)
   const names = columns.map((column) => column.name)
   const state = { rows: 0, first: true }
   // 表名 / 列清单每行都重新拼一遍太浪费了；整份文件里它们是不变的
-  const tableRef = wrapIdent(table, dialect)
-  const columnList = names.map((name) => wrapIdent(name, dialect)).join(', ')
+  const tableRef = givenTableRef || quoteSqlIdent(table, dialect)
+  const columnList = names.map((name) => quoteSqlIdent(name, dialect)).join(', ')
   const insertHead = `INSERT INTO ${tableRef} (${columnList}) VALUES `
   const multiRow = supportsMultiRowInsert(dialect)
   const batchSize =
@@ -357,7 +357,8 @@ export function createWriter(format, { table, columns, dialect = 'mysql', insert
   return writer
 }
 
-function wrapIdent(name, dialect) {
+/** 按 SQL 方言给标识符加引号（convert.js 还要用它拼「模式.表名」 */
+export function quoteSqlIdent(name, dialect) {
   const text = String(name)
   if (dialect === 'mssql') return `[${text.replace(/]/g, ']]')}]`
   if (['postgres', 'oracle', 'dameng', 'sqlite'].includes(dialect)) {

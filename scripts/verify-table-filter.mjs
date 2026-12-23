@@ -20,6 +20,7 @@ const TABLE = 'zz_ui_verify_tmp'
 
 const failures = []
 const consoleErrors = []
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function check(condition, message) {
   if (condition) {
@@ -128,9 +129,9 @@ async function main() {
     await page.waitForSelector('.app', { timeout: 15000 })
 
     /* ---------- 打开表 ---------- */
-    await page.waitForFunction(() => document.querySelectorAll('.tree-row').length > 0, { timeout: 25000 })
+    await page.waitForSelector('.conn-row', { timeout: 25000 })
     if (!(await page.$('.tree-row[data-node="db"]'))) {
-      const connRow = await page.$('.tree-row[data-node="conn"]')
+      const connRow = await page.$('.conn-row')
       if (connRow) await connRow.click()
     }
     await page.waitForSelector('.tree-row[data-node="db"]', { timeout: 25000 })
@@ -166,6 +167,30 @@ async function main() {
     check(Boolean(geometry && geometry.label === 'WHERE'), '过滤栏带 WHERE 前缀')
     check(Boolean(geometry && geometry.inputType === 'INPUT'), '过滤条件用输入框填写')
     await page.screenshot({ path: path.join(SHOT_DIR, 'table-filter-01-bar.png') })
+
+    /* ---------- 过滤栏字段联想 ---------- */
+    console.log('1b. 输入字段开头时弹出当前表字段候选')
+    await page.focus('[data-action="table-filter-input"]')
+    await page.keyboard.type('na')
+    await page.waitForSelector('[data-action="table-filter-suggestions"]', { timeout: 5000 })
+    const suggestions = await page.$$eval('[data-action="table-filter-suggestion"]', (els) =>
+      els.map((el) => el.getAttribute('data-column') || ''),
+    )
+    check(suggestions.includes('name'), `输入 na 联想出 name（实际：${suggestions.join('、') || '无'}）`)
+    check(!suggestions.includes('note'), '不匹配的 note 不出现')
+    await page.keyboard.press('Enter')
+    await sleep(150)
+    check(
+      (await page.$eval('[data-action="table-filter-input"]', (el) => el.value)) === 'name',
+      '按 Enter 选中候选字段',
+    )
+    await page.focus('[data-action="table-filter-input"]')
+    await page.keyboard.down('Control')
+    await page.keyboard.press('KeyA')
+    await page.keyboard.up('Control')
+    await page.keyboard.press('Backspace')
+    await sleep(150)
+    check((await page.$$('[data-action="table-filter-suggestion"]')).length === 0, '输入框清空后候选关闭')
 
     /* ---------- 正常过滤 ---------- */
     console.log('2. 只填 WHERE 后面的条件，回车直接出结果')

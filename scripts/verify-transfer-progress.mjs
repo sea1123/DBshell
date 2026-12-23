@@ -140,6 +140,7 @@ async function main() {
     await client.send('Page.setDownloadBehavior', { behavior: 'deny' }).catch(() => {})
     const consoleErrors = []
     const requests = []
+    const exportJobBodies = []
     page.on('pageerror', (err) => consoleErrors.push(`pageerror: ${err.message}`))
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(`console.error: ${msg.text()}`)
@@ -147,6 +148,13 @@ async function main() {
     page.on('request', (req) => {
       const url = new URL(req.url())
       if (url.pathname.startsWith('/api/export/jobs')) requests.push(`${req.method()} ${url.pathname}`)
+      if (req.method() === 'POST' && url.pathname === '/api/export/jobs') {
+        try {
+          exportJobBodies.push(JSON.parse(req.postData() || '{}'))
+        } catch {
+          /* 忽略无法解析的请求体 */
+        }
+      }
     })
 
     await page.goto(BASE, { waitUntil: 'networkidle2', timeout: 30000 })
@@ -209,6 +217,97 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('.modal-title')?.textContent?.includes('导出向导'), {
       timeout: 10000,
     })
+    await page.waitForSelector('.modal [data-action="export-columns"]', { timeout: 10000 })
+    const columnsInit = await page.evaluate(() => ({
+      value: document.querySelector('.modal [data-action="export-columns"]')?.getAttribute('data-value') || '',
+      chips: [
+        ...document.querySelectorAll('.modal [data-action="export-columns"] .searchable-multi-chip-label'),
+      ].map((element) => element.textContent || ''),
+      count: document.querySelector('.modal [data-action="export-columns-count"]')?.textContent || '',
+    }))
+    check(
+      columnsInit.value === 'id,name' &&
+        columnsInit.chips.join(',') === 'id,name' &&
+        columnsInit.count.includes('2 / 2'),
+      '导出列多选框默认全选，并显示已选列标签',
+    )
+    await page.click('.modal [data-action="export-columns"]')
+    await page.waitForSelector('[data-action="export-columns-menu"]', { timeout: 5000 })
+    const columnMenu = await page.evaluate(() => ({
+      searchPlaceholder: document.querySelector('[data-action="export-columns-search"]')?.placeholder || '',
+      options: [...document.querySelectorAll('[data-action="export-columns-option"]')].map((option) => ({
+        value: option.getAttribute('data-value') || '',
+        selected: option.getAttribute('aria-selected') === 'true',
+      })),
+    }))
+    check(
+      columnMenu.searchPlaceholder.includes('关键字') &&
+        columnMenu.options.length === 2 &&
+        columnMenu.options.every((option) => option.selected),
+      '导出列下拉框顶部有搜索栏，默认全部勾选',
+    )
+    await page.screenshot({ path: path.join(SHOT_DIR, 'verify-export-columns-menu.png') })
+    await page.type('[data-action="export-columns-search"]', 'na')
+    const filteredColumnNames = await page.$$eval('[data-action="export-columns-option"]', (items) =>
+      items.map((item) => item.getAttribute('data-value') || ''),
+    )
+    check(filteredColumnNames.join(',') === 'name', '导出列下拉框可按关键字筛选')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await page.click('[data-action="export-columns-option"][data-value="id"]')
+    const afterToggle = await page.evaluate(() => ({
+      stillOpen: Boolean(document.querySelector('[data-action="export-columns-menu"]')),
+      idSelected: document
+        .querySelector('[data-action="export-columns-option"][data-value="id"]')
+        ?.getAttribute('aria-selected'),
+      triggerValue: document.querySelector('.modal [data-action="export-columns"]')?.getAttribute('data-value') || '',
+    }))
+    check(
+      afterToggle.stillOpen && afterToggle.idSelected === 'false' && afterToggle.triggerValue === 'name',
+      '多选下拉点击选项可切换勾选且不收起',
+    )
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('[data-action="export-columns-menu"]'), { timeout: 5000 })
+    const chipValueAfterToggle = await page.$eval(
+      '.modal [data-action="export-columns"]',
+      (element) => element.getAttribute('data-value') || '',
+    )
+    check(chipValueAfterToggle === 'name', '取消勾选后标签只显示已选列')
+
+    await page.click('.modal [data-action="export-columns-none"]')
+    await page.waitForSelector('.modal [data-action="export-columns-issue"]', { timeout: 5000 })
+    const emptyColumnState = await page.evaluate(() => ({
+      issue: document.querySelector('.modal [data-action="export-columns-issue"]')?.textContent || '',
+      startDisabled: document.querySelector('.modal .modal-foot .btn.primary')?.disabled === true,
+    }))
+    check(
+      emptyColumnState.issue.includes('至少选择一列') && emptyColumnState.startDisabled,
+      '清空导出列后提示并禁用开始导出',
+    )
+    await page.click('.modal [data-action="export-columns-all"]')
+    const afterAll = await page.evaluate(() => ({
+      count: document.querySelector('.modal [data-action="export-columns-count"]')?.textContent || '',
+      chips: [
+        ...document.querySelectorAll('.modal [data-action="export-columns"] .searchable-multi-chip-label'),
+      ].map((element) => element.textContent || ''),
+      removeButtons: document.querySelectorAll(
+        '.modal [data-action="export-columns"] .searchable-multi-chip-remove',
+      ).length,
+    }))
+    check(
+      afterAll.count.includes('2 / 2') &&
+        afterAll.chips.join(',') === 'id,name' &&
+        afterAll.removeButtons === 2,
+      '全选后标签显示全部列并带移除按钮',
+    )
+    await page.click('.modal [data-action="export-columns"] .searchable-multi-chip-remove')
+    const afterChipRemove = await page.$eval(
+      '.modal [data-action="export-columns"]',
+      (element) => element.getAttribute('data-value') || '',
+    )
+    check(afterChipRemove === 'name', '点击标签上的 × 可移除该列')
+    await page.screenshot({ path: path.join(SHOT_DIR, 'verify-export-columns.png') })
+
     await page.click('.modal input[name="export-format"][value="sql"]')
     await page.waitForSelector('.modal [data-content-mode-picker]', { timeout: 10000 })
     const singleExportText = await page.evaluate(() => document.querySelector('.modal')?.textContent || '')
@@ -218,6 +317,16 @@ async function main() {
         singleExportText.includes('只数据'),
       '单表 SQL 导出有内容选择按钮',
     )
+    await page.click('.modal input[name="export-table-content-mode"][value="schema"]')
+    const schemaColumnHint = await page.$eval(
+      '.modal [data-action="export-columns-section"]',
+      (element) => element.textContent || '',
+    )
+    check(
+      schemaColumnHint.includes('只表结构') && schemaColumnHint.includes('列选择不生效'),
+      '「只表结构」模式下说明列选择不生效',
+    )
+    await page.click('.modal input[name="export-table-content-mode"][value="data"]')
     await page.click('.modal input[name="export-format"][value="csv"]')
     await page.waitForFunction(() => !document.querySelector('.modal [data-content-mode-picker]'), {
       timeout: 5000,
@@ -225,6 +334,12 @@ async function main() {
     await clickByText(page, '.modal-foot button', '开始导出')
     await page.waitForSelector('.modal [data-transfer-state="done"]', { timeout: 30000 })
     check(true, '单表导出向导显示进度并到达完成')
+    const tableBodies = exportJobBodies.filter((body) => body.kind === 'table')
+    const lastTableBody = tableBodies[tableBodies.length - 1] || {}
+    check(
+      Array.isArray(lastTableBody.columns) && lastTableBody.columns.join(',') === 'name',
+      '单表导出请求带上所选列（只导出 name）',
+    )
     await clickByText(page, '.modal-foot button', '关闭')
     await page.waitForFunction(() => !document.querySelector('.modal'), { timeout: 5000 })
 

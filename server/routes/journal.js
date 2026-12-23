@@ -46,6 +46,7 @@ router.get('/data-dir', (req, res) => {
       update: path.join(DATA_DIR, 'update.json'),
       drivers: path.join(DATA_DIR, 'drivers'),
       annotations: path.join(DATA_DIR, 'view-annotations.json'),
+      savedQueries: path.join(DATA_DIR, 'saved-queries.json'),
     },
   })
 })
